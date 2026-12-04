@@ -25,6 +25,20 @@ SRC=$(find "$TMP" -maxdepth 1 -type d -name 'gichul-*' | head -1)
 for f in runner.mjs queue.mjs rev.mjs package.json PROMPT-exam.md PROMPT-summary.md \
          PROMPT-explain.md PROMPT-past.md PROMPT-ink.md PROMPT-ink-text.md PROMPT-critique.md; do
   [ -f "$SRC/nas/$f" ] || { echo "빠진 파일: $f"; exit 1; }
+done
+
+# 바뀐 게 없으면 아무것도 하지 않는다.
+# 예약 실행으로 돌릴 때 중요하다 — 괜히 재시작하면 쓰고 있던 시험지가 끊긴다.
+NEW=$(cd "$SRC/nas" && node rev.mjs 2>/dev/null || docker run --rm -v "$SRC/nas:/s:ro" -w /s node:22-slim node rev.mjs)
+OLD=$(cat "$APP/.deployed-rev" 2>/dev/null || echo none)
+if [ "$NEW" = "$OLD" ]; then
+  echo "바뀐 것 없음 ($NEW) — 그대로 둡니다"
+  exit 0
+fi
+echo "새 코드: $OLD -> $NEW"
+
+for f in runner.mjs queue.mjs rev.mjs package.json PROMPT-exam.md PROMPT-summary.md \
+         PROMPT-explain.md PROMPT-past.md PROMPT-ink.md PROMPT-ink-text.md PROMPT-critique.md; do
   cp -f "$SRC/nas/$f" "$APP/$f"
 done
 echo "파일 복사 완료"
@@ -36,4 +50,11 @@ echo "처리기 다시 시작"
 
 # 올라간 코드가 맞는지 지문으로 확인한다 (컨테이너 안에서 읽는 그대로)
 sleep 5
-echo "코드 지문: $(docker exec gichul-worker node /app/src/rev.mjs 2>/dev/null || echo '(아직 안 떴어요, 잠시 뒤 다시)')"
+GOT=$(docker exec gichul-worker node /app/src/rev.mjs 2>/dev/null || echo "")
+if [ "$GOT" = "$NEW" ]; then
+  echo "$NEW" > "$APP/.deployed-rev"
+  echo "확인 완료 · 코드 지문 $GOT"
+else
+  echo "지문이 안 맞습니다 (기대 $NEW, 실제 ${GOT:-읽지 못함}) — 다시 시도해 주세요"
+  exit 1
+fi
