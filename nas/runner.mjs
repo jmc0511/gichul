@@ -11,10 +11,10 @@ import { pending, claim, finish, failReq, setProgress, stillWanted, resetStale, 
 const INTERVAL = (parseInt(process.env.POLL_SECONDS, 10) || 30) * 1000;
 const MAX_PARALLEL = parseInt(process.env.MAX_PARALLEL, 10) || 3;
 const MODEL = process.env.CLAUDE_MODEL || "";
-// 사용자가 '빠르게'를 고르면 쓰는 모델. 기본은 꼼꼼하게(위 MODEL).
-// 평가셋 실측(지역사회복지론 61쪽, 10문항): opus-5-5 59초 / sonnet-5 83초 / haiku-4.5 40초.
-// 소넷은 오히려 느려서(글을 적게 쓰고도 51자/초) 빠른 쪽은 하이쿠를 쓴다.
-const FAST_MODEL = process.env.CLAUDE_FAST_MODEL || "claude-haiku-4-5-20251001";
+// '빠르게'(하이쿠) 선택지는 2026-12-05 에 걷어냈다. 같은 자료·같은 조건으로 한 번씩 재 보니
+// 50초 대 57초로 **더 느리면서** 10문항 중 9개만 내고, 객관식 정답이 2·3번 두 가지만 나왔다
+// (꼼꼼하게는 1~5 고르게). 찍으면 맞는 시험지가 되어 시험지 구실을 못 한다.
+// 옛 사이트가 캐시에서 fast=true 를 보내더라도 무시하고 좋은 모델로 만든다.
 const RUN_TIMEOUT = 15 * 60 * 1000;
 // 출력 종류마다 규칙이 다르다 (시험지 · 요약 · 설명)
 const RULES = {
@@ -279,8 +279,7 @@ async function handle(id) {
     if (nImg) log(`[${short(id)}] 그림 ${nImg}장 함께 보냄`);
     content.push({ type: "text", text: `${RULES[kind]}\n\n${row.instructions}${retryNote}\n\n[공부자료 원문]\n${row.material}${nImg ? `\n\n[첨부 이미지] 위에 자료 속 그림 ${nImg}장을 붙였습니다. 본문의 "[이 쪽의 그림: 첨부 이미지 #n]" 표시와 이미지 이름으로 어느 쪽 그림인지 알 수 있습니다.` : ""}\n\n[다시 한 번] 위 형식의 JSON 하나만 출력하세요.` });
     // 요청마다 모델이 다를 수 있다 ('빠르게'를 고른 요청은 가벼운 모델로)
-    const useModel = row.fast ? FAST_MODEL : MODEL;
-    if (row.fast) log(`[${short(id)}] 빠르게 (${FAST_MODEL})`);
+    const useModel = MODEL;
     let lastShown = 0, lastDb = 0, lastCount = -1, sentQ = 0;
     const onText = (text) => {
       // 시험지는 문항 수, 요약·설명은 항목(heading) 수를 센다
