@@ -1781,6 +1781,7 @@
     if (!d) { refresh(); return; }
     curDoc = d;
     curExamId = id;
+    shown.clear(); blankAll = false; blankMode = false;   // 다른 글을 열면 빈칸도 처음부터
     store("gichul.doc", id);   // 새로고침해도 보던 글로 돌아오게
     renderDoc();
     renderLib();
@@ -1826,7 +1827,7 @@
   }
   /** 고치는 중에만 글자를 직접 고칠 수 있게 (수식은 원문 그대로 보여 줘야 고칠 수 있다) */
   function docField(tag, attrs, value, set) {
-    const n = el(tag, { ...attrs, text: value });
+    const n = el(tag, { ...attrs, text: docEdit ? value : stripBlanks(value) });
     if (!docEdit) return n;
     n.contentEditable = "plaintext-only";
     if (n.contentEditable !== "plaintext-only") n.contentEditable = "true";  // 사파리 옛 버전
@@ -1859,13 +1860,73 @@
     return el("button", { type: "button", class: "doc-x", title: label, "aria-label": label, text: "×", onclick: run });
   }
 
+  /* ---------- 빈칸노트 ----------
+     요약을 읽기만 하면 아는 것 같고, 손으로 채워 보면 모르는 게 드러난다.
+     출제기가 `points` 안의 외울 말을 {{ }} 로 찍어 주면, 여기서 빈칸으로 바꿔 보여 준다.
+     - 보통 화면·인쇄·텍스트 저장: {{ }} 를 벗겨서 보통 글로
+     - 고치기: {{ }} 를 그대로 보여 준다 (고쳐도 빈칸이 안 날아가고, 직접 더 칠 수도 있다)
+     - 빈칸 모드: 빈칸으로. 눌러서 하나씩 열어 본다
+     {{ }} 가 없는 옛 요약은 용어 목록을 요점 안에서 찾아 가린다. */
+  const BLANK_RE = /\{\{([^{}]{1,60})\}\}/g;
+  // test() 는 따로 둔다 — /g/ 정규식은 lastIndex 를 들고 다녀서 두 번째 호출부터 거짓말을 한다
+  const HAS_BLANK = /\{\{[^{}]{1,60}\}\}/;
+  const stripBlanks = (s) => String(s == null ? "" : s).replace(BLANK_RE, "$1");
+  let blankMode = false, blankAll = false;
+  const shown = new Set();   // 열어 본 빈칸 (다시 그려도 열린 채로)
+
+  /** 옛 요약을 위한 벌충: 용어가 요점 안에 그대로 나오면 그 자리를 빈칸으로 본다 */
+  function withFallbackBlanks(secs) {
+    if (secs.some((sec) => HAS_BLANK.test(JSON.stringify(sec)))) return secs;
+    const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return secs.map((sec) => {
+      const words = (sec.terms || []).map((t) => t?.term).filter((t) => t && t.length > 1);
+      if (!words.length || !Array.isArray(sec.points)) return sec;
+      const re = new RegExp("(" + words.map(esc).join("|") + ")", "g");
+      return { ...sec, points: sec.points.map((t) => String(t).replace(re, "{{$1}}")) };
+    });
+  }
+  const hasBlanks = (secs) => secs.some((sec) => HAS_BLANK.test(JSON.stringify(sec)));
+
+  /** 글 한 줄을 노드로. 빈칸 모드면 {{ }} 자리를 눌러서 여는 칸으로 바꾼다 */
+  function blankNodes(value, key) {
+    const s = String(value == null ? "" : value);
+    const out = [];
+    let last = 0, n = 0;
+    BLANK_RE.lastIndex = 0;
+    for (let m; (m = BLANK_RE.exec(s)); ) {
+      if (m.index > last) out.push(document.createTextNode(s.slice(last, m.index)));
+      out.push(blankEl(m[1], `${key}:${n++}`));
+      last = m.index + m[0].length;
+    }
+    if (!out.length) return [document.createTextNode(s)];
+    if (last < s.length) out.push(document.createTextNode(s.slice(last)));
+    return out;
+  }
+  function blankEl(word, id) {
+    const open = blankAll || shown.has(id);
+    const b = el("button", { type: "button", class: "blank" + (open ? " on" : ""),
+      "aria-label": open ? word : "빈칸 — 눌러서 보기", text: open ? word : "" });
+    // 가린 칸도 글자 수만큼 자리를 차지해야 줄이 덜 흔들린다
+    if (!open) b.style.minWidth = Math.min(14, Math.max(2.5, [...word].length * 1.05)) + "em";
+    b.addEventListener("click", () => { shown.add(id); renderDoc(); });
+    return b;
+  }
+
   function renderDoc() {
     const d = curDoc;
     if (!d) return;
     const kindName = KIND_LABEL[d.kind] || "정리";
     const body = $("docBody");
 
-    const secs = docSections(d);
+    const plain = docSections(d);
+    const marked = withFallbackBlanks(plain);
+    const canBlank = hasBlanks(marked);
+    if (blankMode && !canBlank) blankMode = false;
+    const secs = blankMode ? marked : plain;
+    // 빈칸 모드에서는 눌러서 여는 칸으로, 그 밖에는 보통 글로
+    const text = (tag, attrs, value, set, key) => blankMode
+      ? el(tag, attrs, ...blankNodes(value, key))
+      : docField(tag, attrs, value, set);
     const line = (sec, i, key, label) => sec[key]
       ? el("p", { class: "doc-line" },
           label ? el("b", { text: label }) : null,
@@ -1883,8 +1944,15 @@
       el("div", { class: "doc-edit-bar" },
         el("button", { type: "button", class: "btn" + (docEdit ? " primary" : ""),
           text: docEdit ? "다 고쳤어요" : "고치기",
-          onclick: () => { docEdit = !docEdit; renderDoc(); } }),
-        docEdit ? el("span", { class: "doc-edit-tip", text: "글자를 눌러 고치고, ×로 지워요. 고친 내용은 이 기기에만 남아요" }) : null,
+          onclick: () => { docEdit = !docEdit; if (docEdit) blankMode = false; renderDoc(); } }),
+        canBlank && !docEdit ? el("button", { type: "button", class: "btn" + (blankMode ? " primary" : ""),
+          text: blankMode ? "빈칸 그만" : "빈칸으로 외우기",
+          onclick: () => { blankMode = !blankMode; shown.clear(); blankAll = false; renderDoc(); } }) : null,
+        blankMode ? el("button", { type: "button", class: "link",
+          text: blankAll ? "다시 가리기" : "전부 보기",
+          onclick: () => { blankAll = !blankAll; shown.clear(); renderDoc(); } }) : null,
+        blankMode ? el("span", { class: "doc-edit-tip", text: "빈칸을 눌러 하나씩 확인해요. 이 상태로 인쇄하면 손으로 채우는 노트가 돼요" }) : null,
+        docEdit ? el("span", { class: "doc-edit-tip", text: "글자를 눌러 고치고, ×로 지워요. {{ }} 안의 말이 빈칸이 돼요. 고친 내용은 이 기기에만 남아요" }) : null,
         docEdited(d) ? confirmButton("원래대로", "고친 내용을 버리고 처음 글로 되돌릴까요?",
           () => { clearDocEdit(d.id); docEdit = false; renderDoc(); setStatus("처음 글로 되돌렸어요."); }) : null),
       el("span", { class: "tag", text: kindName + (docEdited(d) ? " · 고친 글" : "") }),
@@ -1896,10 +1964,10 @@
           docEdit ? el("button", { type: "button", class: "link doc-drop", text: "이 꼭지 지우기",
             onclick: () => editDoc((ss) => { ss.splice(i, 1); }) }) : null),
         // 요약: 요점 · 용어 · 공식
-        listOf(sec, i, "points", null, (t, i2, k) => [docField("span", null, String(t), (ss, v) => { ss[i2].points[k] = v; })]),
+        listOf(sec, i, "points", null, (t, i2, k) => [text("span", null, String(t), (ss, v) => { ss[i2].points[k] = v; }, `p${i2}.${k}`)]),
         listOf(sec, i, "terms", "terms", (t, i2, k) => [
           docField("b", null, (t?.term || "") + (docEdit ? "" : ":"), (ss, v) => { ss[i2].terms[k].term = v.replace(/:$/, ""); }),
-          docField("span", null, t?.meaning || "", (ss, v) => { ss[i2].terms[k].meaning = v; })]),
+          text("span", null, t?.meaning || "", (ss, v) => { ss[i2].terms[k].meaning = v; }, `t${i2}.${k}`)]),
         listOf(sec, i, "formulas", "formulas", (t, i2, k) => [docField("span", null, String(t), (ss, v) => { ss[i2].formulas[k] = v; })]),
         // 설명: 본문 · 왜 · 예시 · 헷갈리는 지점
         line(sec, i, "body", ""),
@@ -1923,9 +1991,9 @@
     const out = [docTitle(d) || "", d.subject || "", ""];
     for (const sec of docSections(d)) {
       out.push("# " + (sec.heading || ""));
-      for (const t of sec.points || []) out.push("- " + t);
-      for (const t of sec.terms || []) out.push(`- ${t?.term || ""}: ${t?.meaning || ""}`);
-      for (const t of sec.formulas || []) out.push("- " + t);
+      for (const t of sec.points || []) out.push("- " + stripBlanks(t));
+      for (const t of sec.terms || []) out.push(`- ${t?.term || ""}: ${stripBlanks(t?.meaning || "")}`);
+      for (const t of sec.formulas || []) out.push("- " + stripBlanks(t));
       if (sec.body) out.push(sec.body);
       if (sec.why) out.push("왜 그런가: " + sec.why);
       if (sec.example) out.push("예시: " + sec.example);
