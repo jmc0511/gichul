@@ -488,8 +488,9 @@ async function checkReports() {
 }
 
 /* ---------- 대기열 확인 (실시간 알림 또는 주기) ---------- */
-let wake = null, checking = false, lastStaleCheck = 0, lastBeat = 0, lastCleanup = 0;
-function kick() { if (wake) wake(); }
+let wake = null, kicked = false, checking = false, lastStaleCheck = 0, lastBeat = 0, lastCleanup = 0;
+// 확인하는 동안에는 wake 가 비어 있다. 그때 온 알림을 그냥 버리면 다음 폴링까지(최대 INTERVAL) 기다리게 된다
+function kick() { kicked = true; if (wake) wake(); }
 const BOOTED = new Date().toISOString();
 
 async function housekeeping() {
@@ -683,17 +684,38 @@ async function check() {
 }
 
 const sb = createClient(SUPABASE_URL, SUPABASE_SECRET, { auth: { persistSession: false } });
-sb.channel("queue")
-  .on("broadcast", { event: "new" }, () => kick())
-  .on("broadcast", { event: "report" }, () => kick())
-  .on("broadcast", { event: "ink" }, () => { checkInk(); })
-  .on("broadcast", { event: "critique" }, () => { checkCritiques(); })
-  .subscribe((status) => log("실시간 알림:", status));
+
+/* 실시간 알림이 끊기면 폴링(INTERVAL)만 남아 요청마다 그만큼 늦어진다.
+   supabase-js 가 알아서 붙기도 하지만 오래 끊겼다 돌아오면 못 붙는 일이 있어, 끊기면 다시 붙는다. */
+let queueCh = null, rejoining = null;
+function listen() {
+  queueCh = sb.channel("queue")
+    .on("broadcast", { event: "new" }, () => kick())
+    .on("broadcast", { event: "report" }, () => kick())
+    .on("broadcast", { event: "ink" }, () => { checkInk(); })
+    .on("broadcast", { event: "critique" }, () => { checkCritiques(); })
+    .subscribe((status) => {
+      log("실시간 알림:", status);
+      if (status === "SUBSCRIBED") { if (rejoining) { clearTimeout(rejoining); rejoining = null; } return; }
+      if (rejoining) return;
+      rejoining = setTimeout(() => {
+        rejoining = null;
+        sb.removeChannel(queueCh).catch(() => {});   // 핸들러가 겹치지 않게 먼저 뗀다
+        listen();
+      }, 5000);
+    });
+}
+listen();
 
 log(`처리기 시작 (실시간 알림 + ${INTERVAL / 1000}초 간격 확인, 동시 ${MAX_PARALLEL}개${MODEL ? ", 모델 " + MODEL : ""}) · 코드 ${REV}`);
 
 for (;;) {
+  kicked = false;
   await check();
+  if (kicked) {                 // 확인하는 동안 새 요청이 들어왔다 — 폴링을 기다리지 않는다
+    await new Promise((r) => setTimeout(r, 300));   // 한꺼번에 여러 건 오면 묶어서 한 번만
+    continue;
+  }
   await new Promise((r) => { wake = r; setTimeout(r, INTERVAL); });
   wake = null;
 }
