@@ -127,6 +127,15 @@
               </div>
               <small class="hint" id="lengthHint">자료가 길면 '자세히'는 시간이 더 걸려요</small>
             </div>
+            <div class="field" id="quizField" hidden>
+              <span class="lbl">확인 문제 <small>꼭지마다 붙여요</small></span>
+              <div class="seg" role="radiogroup" aria-label="확인 문제">
+                <label><input type="radio" name="quiz" id="quiz-0" value="0"><span>없음</span></label>
+                <label><input type="radio" name="quiz" id="quiz-2" value="2" checked><span>1~2개</span></label>
+                <label><input type="radio" name="quiz" id="quiz-4" value="4"><span>3~4개</span></label>
+              </div>
+              <small class="hint">읽고 바로 풀어 보는 문제예요. 답은 눌러야 보여요</small>
+            </div>
             <div class="field" id="countField">
               <span class="lbl">문항 수</span>
               <div class="seg" role="radiogroup" aria-label="문항 수">

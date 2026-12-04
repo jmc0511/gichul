@@ -1031,6 +1031,7 @@
     $("condTitle").textContent = isExam ? "출제 조건" : KIND_LABEL[kind] + " 조건";
     $("kindHint").textContent = KIND_HINT[kind];
     $("lengthField").hidden = isExam;
+    if ($("quizField")) $("quizField").hidden = isExam;
     $("countField").hidden = !isExam;
     $("typeField").hidden = !isExam;
     $("levelField").hidden = !isExam;
@@ -1292,6 +1293,14 @@
           normal: "- 분량: 보통. 자료의 주요 개념을 빠짐없이 다루되, 하나당 3~6문장으로.",
           long: "- 분량: 자세히. 개념을 잘게 나누고, 예시와 자주 헷갈리는 지점을 되도록 모두 붙이세요." }[length];
 
+    // 읽기만 하면 아는 것 같다. 꼭지마다 바로 풀어 볼 문제를 붙여 둔다
+    const quizN = parseInt(checkedVals("quiz")[0]?.value, 10);
+    const quizRule = quizN > 0
+      ? `- 꼭지마다 **확인 문제 ${quizN === 2 ? "1~2" : "3~4"}개**를 "quiz": [{"q":"물음","a":"답"}] 로 붙이세요.\n` +
+        "  그 꼭지 안에서 답이 나오는 것만 묻고, 다른 꼭지나 자료에 없는 내용은 묻지 마세요.\n" +
+        "  답은 한 줄로 짧게 씁니다. 외워야 할 말·숫자·차이를 묻고, 읽으면 바로 보이는 것은 묻지 마세요."
+      : null;
+
     const head = kind === "summary"
       ? ["당신은 대학 강의 자료를 정리해 주는 조교입니다. 학생의 공부자료를 근거로 시험 직전에 훑어볼 요약을 만드세요.",
          "", "[정리 조건]"]
@@ -1306,6 +1315,7 @@
         ? "- 자료 뒤에 '[족보(지난 시험)]' 부분이 있으면 지난 시험지입니다. 어떤 내용을 중요하게 다루는지 참고해 그 부분을 더 꼼꼼히 다루되, 시험 문제 자체를 옮기지는 마세요."
         : null,
       extra ? `- 추가 요청: ${extra}` : null,
+      quizRule,
       langRule,
       "",
       kind === "summary"
@@ -1978,6 +1988,16 @@
         line(sec, i, "why", "왜 그런가: "),
         line(sec, i, "example", "예시: "),
         line(sec, i, "pitfall", "헷갈리기 쉬운 곳: "),
+        // 확인 문제: 읽고 바로 풀어 보는 것. 답은 눌러야 보인다 (빈칸과 같은 방식)
+        Array.isArray(sec.quiz) && sec.quiz.length
+          ? el("div", { class: "quiz" },
+              ...sec.quiz.filter((q) => q && q.q).map((q, k) => el("p", { class: "quiz-q" },
+                el("b", { text: `Q${k + 1}. ` }),
+                el("span", { text: stripBlanks(q.q) }),
+                el("span", { class: "quiz-a" }, ...blankNodes(`{{${stripBlanks(q.a) || "—"}}}`, `q${i}.${k}`)),
+                docEdit ? docDrop("이 문제 지우기",
+                  () => editDoc((ss) => { ss[i].quiz.splice(k, 1); if (!ss[i].quiz.length) delete ss[i].quiz; })) : null)))
+          : null,
         // 자료 속 그림 (그래프·회로도처럼 글로 풀어 쓰기 어려운 것)
         (() => { const f = safeFigure(sec.figure); return f ? figureEl(f, i, "항목") : null; })(),
         docEdit && sec.figure ? el("button", { type: "button", class: "link doc-drop", text: "그림 지우기",
@@ -2002,6 +2022,7 @@
       if (sec.why) out.push("왜 그런가: " + sec.why);
       if (sec.example) out.push("예시: " + sec.example);
       if (sec.pitfall) out.push("헷갈리기 쉬운 곳: " + sec.pitfall);
+      for (const q of sec.quiz || []) if (q?.q) out.push(`Q. ${stripBlanks(q.q)}  →  ${stripBlanks(q.a || "")}`);
       if (sec.figure) out.push("[그림 있음 — 사이트에서 보세요]");
       if (sec.source) out.push("(" + sec.source + ")");
       out.push("");

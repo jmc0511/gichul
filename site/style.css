@@ -631,6 +631,13 @@ details.more summary em.set { color: var(--omr); font-weight: 600; }
 .notice-bar { background: var(--omr-soft); color: var(--ink); }
 /* 빈칸노트: 요약에서 외울 말을 가린 칸. 눌러서 하나씩 연다.
    가린 칸도 글자 수만큼 자리를 차지해서(app.js 에서 min-width) 줄바꿈이 덜 흔들린다 */
+/* 요약 꼭지 끝에 붙는 확인 문제. 답은 눌러야 보인다 */
+.quiz { margin: 10px 0 2px; padding: 10px 12px; background: var(--omr-soft); border-radius: 10px; }
+.quiz-q { margin: 0 0 6px; }
+.quiz-q:last-child { margin-bottom: 0; }
+.quiz-a { margin-left: 6px; }
+@media print { .quiz { background: none; border: 1px solid #ccc; } }
+
 /* 이름은 .cloze — 인쇄용 시험지 머리말의 '성명 ___'가 이미 .blank 를 쓰고 있다 */
 .cloze {
   display: inline-block; vertical-align: baseline;
