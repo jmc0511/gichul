@@ -631,20 +631,21 @@ details.more summary em.set { color: var(--omr); font-weight: 600; }
 .notice-bar { background: var(--omr-soft); color: var(--ink); }
 /* 빈칸노트: 요약에서 외울 말을 가린 칸. 눌러서 하나씩 연다.
    가린 칸도 글자 수만큼 자리를 차지해서(app.js 에서 min-width) 줄바꿈이 덜 흔들린다 */
-.blank {
+/* 이름은 .cloze — 인쇄용 시험지 머리말의 '성명 ___'가 이미 .blank 를 쓰고 있다 */
+.cloze {
   display: inline-block; vertical-align: baseline;
   margin: 0 1px; padding: 0 .2em;
   font: inherit; color: var(--ink);
   background: var(--omr-soft); border: 0; border-bottom: 2px solid var(--omr);
   border-radius: 4px; cursor: pointer; text-align: center;
 }
-.blank:hover { background: var(--omr); color: #fff; }
-.blank.on { background: transparent; border-bottom-color: var(--omr); cursor: default; font-weight: 600; }
-.blank:focus-visible { outline: 2px solid var(--omr); outline-offset: 2px; }
+.cloze:hover { background: var(--omr); color: #fff; }
+.cloze.on { background: transparent; border-bottom-color: var(--omr); cursor: default; font-weight: 600; }
+.cloze:focus-visible { outline: 2px solid var(--omr); outline-offset: 2px; }
 /* 인쇄: 가린 칸은 손으로 쓸 밑줄로, 연 칸은 그냥 글자로 */
 @media print {
-  .blank { background: none; border-bottom: 1px solid #000; border-radius: 0; }
-  .blank.on { border-bottom: 0; }
+  .cloze { background: none; border-bottom: 1px solid #000; border-radius: 0; }
+  .cloze.on { border-bottom: 0; }
 }
 
 /* 인터넷이 끊겼을 때. 공지와 달리 닫을 수 없다 — 왜 요청이 안 나가는지 계속 보여야 한다 */

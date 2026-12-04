@@ -1904,7 +1904,7 @@
   }
   function blankEl(word, id) {
     const open = blankAll || shown.has(id);
-    const b = el("button", { type: "button", class: "blank" + (open ? " on" : ""),
+    const b = el("button", { type: "button", class: "cloze" + (open ? " on" : ""),
       "aria-label": open ? word : "빈칸 — 눌러서 보기", text: open ? word : "" });
     // 가린 칸도 글자 수만큼 자리를 차지해야 줄이 덜 흔들린다
     if (!open) b.style.minWidth = Math.min(14, Math.max(2.5, [...word].length * 1.05)) + "em";
