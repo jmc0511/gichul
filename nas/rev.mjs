@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 // 처리기가 실제로 읽는 파일들. 하나라도 없으면 일부러 터뜨린다(조용히 옛 동작으로 도는 것보다 낫다)
 export const CODE_FILES = [
   "runner.mjs", "queue.mjs", "rev.mjs", "package.json",
-  "PROMPT-exam.md", "PROMPT-summary.md", "PROMPT-explain.md",
+  "PROMPT-exam.md", "PROMPT-summary.md", "PROMPT-explain.md", "PROMPT-past.md",
   "PROMPT-ink.md", "PROMPT-ink-text.md"
 ];
 

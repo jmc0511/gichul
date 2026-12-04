@@ -631,6 +631,15 @@ details.more summary em.set { color: var(--omr); font-weight: 600; }
 .notice-bar { background: var(--omr-soft); color: var(--ink); }
 /* 빈칸노트: 요약에서 외울 말을 가린 칸. 눌러서 하나씩 연다.
    가린 칸도 글자 수만큼 자리를 차지해서(app.js 에서 min-width) 줄바꿈이 덜 흔들린다 */
+/* 족보 정리: 문제 원문은 그대로, 정답은 눌러야 보인다 */
+.past-list { margin: 8px 0 0; padding-left: 1.4em; }
+.past-item { margin-bottom: 14px; }
+.past-q { margin: 0 0 4px; white-space: pre-wrap; }
+.past-seen { display: inline-block; margin-bottom: 4px; padding: 1px 7px; border-radius: 999px;
+  background: var(--omr-soft); color: var(--omr); font-size: .78rem; font-weight: 600; }
+.past-a { margin: 2px 0 0; }
+.past-note { color: var(--muted); }
+
 /* 요약 꼭지 끝에 붙는 확인 문제. 답은 눌러야 보인다 */
 .quiz { margin: 10px 0 2px; padding: 10px 12px; background: var(--omr-soft); border-radius: 10px; }
 .quiz-q { margin: 0 0 6px; }

@@ -20,7 +20,8 @@ const RUN_TIMEOUT = 15 * 60 * 1000;
 const RULES = {
   exam: readFileSync(new URL("./PROMPT-exam.md", import.meta.url), "utf8"),
   summary: readFileSync(new URL("./PROMPT-summary.md", import.meta.url), "utf8"),
-  explain: readFileSync(new URL("./PROMPT-explain.md", import.meta.url), "utf8")
+  explain: readFileSync(new URL("./PROMPT-explain.md", import.meta.url), "utf8"),
+  past: readFileSync(new URL("./PROMPT-past.md", import.meta.url), "utf8")
 };
 // 손글씨 수식 인식은 출제와 성격이 다르다 — 사람이 화면 앞에서 기다리므로 짧게 끊는다
 const INK_RULE = readFileSync(new URL("./PROMPT-ink.md", import.meta.url), "utf8");
@@ -31,7 +32,7 @@ const REV = codeRev(new URL("./", import.meta.url));
 const INK_TIMEOUT = 90 * 1000;
 const MAX_INK = 2;
 const inkRunning = new Set();
-const KIND_NAME = { exam: "시험지", summary: "요약", explain: "설명" };
+const KIND_NAME = { exam: "시험지", summary: "요약", explain: "설명", past: "족보 정리" };
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const running = new Set();
 const short = (id) => id.slice(0, 8);
@@ -130,7 +131,8 @@ function parseDoc(raw) {
   const doc = parseJson(raw);
   if (!Array.isArray(doc.sections) || !doc.sections.length) throw new Error("sections 가 비어 있음");
   // 빈 칸만 있는 항목은 버린다 (화면에 빈 제목만 남는 걸 막는다)
-  doc.sections = doc.sections.filter((x) => x && (x.heading || x.body || (x.points || []).length));
+  doc.sections = doc.sections.filter((x) => x && (x.heading || x.body
+    || (x.points || []).length || (x.past || []).length || (x.quiz || []).length));
   if (!doc.sections.length) throw new Error("sections 가 모두 비어 있음");
   return doc;
 }

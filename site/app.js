@@ -1011,11 +1011,12 @@
   /* 보내기 카드: 고른 조건 요약과 진행 단계 */
   const checkedVals = (name) => [...document.querySelectorAll(`input[name="${name}"]:checked`)];
   /* ---------- 무엇을 만들까 (시험지 · 요약 · 설명) ---------- */
-  const KIND_LABEL = { exam: "시험지", summary: "요약", explain: "설명" };
+  const KIND_LABEL = { exam: "시험지", summary: "요약", explain: "설명", past: "족보 정리" };
   const KIND_HINT = {
     exam: "자료에서 나올 만한 문제를 뽑아요",
     summary: "시험 직전에 훑어볼 요점·용어·공식으로 정리해요",
-    explain: "개념을 쉬운 말로 풀고 왜 그런지와 예시를 붙여요"
+    explain: "개념을 쉬운 말로 풀고 왜 그런지와 예시를 붙여요",
+    past: "올린 족보를 단원별로 모아 정답·해설과 반복 출제를 보여 줘요"
   };
   const LENGTH_LABEL = { short: "짧게", normal: "보통", long: "자세히" };
 
@@ -1030,8 +1031,8 @@
     const isExam = kind === "exam";
     $("condTitle").textContent = isExam ? "출제 조건" : KIND_LABEL[kind] + " 조건";
     $("kindHint").textContent = KIND_HINT[kind];
-    $("lengthField").hidden = isExam;
-    if ($("quizField")) $("quizField").hidden = isExam;
+    $("lengthField").hidden = isExam || kind === "past";
+    if ($("quizField")) $("quizField").hidden = isExam || kind === "past";
     $("countField").hidden = !isExam;
     $("typeField").hidden = !isExam;
     $("levelField").hidden = !isExam;
@@ -1285,7 +1286,7 @@
       : "- 한국어로 쓰세요. 전공 용어는 자료의 표기를 그대로 두고 필요하면 괄호로 원어를 덧붙이세요.";
 
     const length = curLength();
-    const amount = kind === "summary"
+    const amount = kind === "past" ? null : kind === "summary"
       ? { short: "- 분량: 짧게. 자료 전체를 A4 한 장으로 훑을 정도로, 단원마다 요점 3~5줄만 남기세요. 덜 중요한 단원은 묶으세요.",
           normal: "- 분량: 보통. 단원마다 요점 5~8줄, 용어와 공식은 자료에 나온 것을 빠뜨리지 마세요.",
           long: "- 분량: 자세히. 단원을 잘게 나누고 요점 8~12줄까지, 자료의 세부 조건·예외·단위까지 남기세요." }[length]
@@ -1295,7 +1296,7 @@
 
     // 읽기만 하면 아는 것 같다. 꼭지마다 바로 풀어 볼 문제를 붙여 둔다
     const quizN = parseInt(checkedVals("quiz")[0]?.value, 10);
-    const quizRule = quizN > 0
+    const quizRule = kind !== "past" && quizN > 0
       ? `- 꼭지마다 **확인 문제 ${quizN === 2 ? "1~2" : "3~4"}개**를 "quiz": [{"q":"물음","a":"답"}] 로 붙이세요.\n` +
         "  그 꼭지 안에서 답이 나오는 것만 묻고, 다른 꼭지나 자료에 없는 내용은 묻지 마세요.\n" +
         "  답은 한 줄로 짧게 씁니다. 외워야 할 말·숫자·차이를 묻고, 읽으면 바로 보이는 것은 묻지 마세요."
@@ -1304,6 +1305,9 @@
     const head = kind === "summary"
       ? ["당신은 대학 강의 자료를 정리해 주는 조교입니다. 학생의 공부자료를 근거로 시험 직전에 훑어볼 요약을 만드세요.",
          "", "[정리 조건]"]
+      : kind === "past"
+      ? ["당신은 대학 조교입니다. 학생이 모아 온 지난 시험지(족보)를 단원별로 다시 묶어 정리하세요.",
+         "", "[정리 조건]"]
       : ["당신은 대학 강의 자료를 쉽게 풀어 주는 조교입니다. 학생의 공부자료를 근거로 이해를 돕는 설명을 만드세요.",
          "", "[설명 조건]"];
 
@@ -1311,7 +1315,10 @@
       ...head,
       `- 제목: ${subject || "자료 내용에 맞게 정하세요"}`,
       amount,
-      hasPast
+      // 족보 정리는 문제를 '옮기는' 것이 목적이라 반대로 말해야 한다
+      kind === "past"
+        ? "- 자료 뒤 '[족보(지난 시험)]' 부분이 정리할 시험지입니다. 그 앞의 강의 자료는 단원 이름과 순서를 잡고 정답을 확인하는 데 쓰세요."
+        : hasPast
         ? "- 자료 뒤에 '[족보(지난 시험)]' 부분이 있으면 지난 시험지입니다. 어떤 내용을 중요하게 다루는지 참고해 그 부분을 더 꼼꼼히 다루되, 시험 문제 자체를 옮기지는 마세요."
         : null,
       extra ? `- 추가 요청: ${extra}` : null,
@@ -1320,6 +1327,8 @@
       "",
       kind === "summary"
         ? '[출력 형식] JSON 하나: {"title":"…","subject":"…","sections":[{"heading":"단원 이름","points":["요점 한 줄"],"terms":[{"term":"용어","meaning":"뜻"}],"formulas":["$E=mc^2$ — 에너지"],"source":"강의노트.pdf p.4"}]}'
+        : kind === "past"
+        ? '[출력 형식] JSON 하나: {"title":"…","subject":"…","sections":[{"heading":"단원 이름","past":[{"q":"문제 원문","a":"정답","note":"짧은 해설","seen":"2023, 2024","source":"2023중간.pdf p.2"}],"source":"…"}]}'
         : '[출력 형식] JSON 하나: {"title":"…","subject":"…","sections":[{"heading":"개념 이름","body":"쉬운 설명","why":"왜 그런지","example":"예시","pitfall":"헷갈리는 지점","source":"강의노트.pdf p.4"}]}'
     ].filter((x) => x != null).join("\n");
   }
@@ -1472,6 +1481,11 @@
 
   async function submitRequest() {
     const kind = curKind();
+    // 족보 정리는 정리할 지난 시험지가 있어야 한다. 없으면 지어낼 수밖에 없다
+    if (kind === "past" && !activeFiles().some((f) => f.past)) {
+      setStatus("족보 정리는 지난 시험지가 있어야 해요. 자료함에서 시험지 자료의 '족보'를 눌러 표시해 주세요.", true);
+      return;
+    }
     // 문제 유형·난이도는 시험지에만 있는 조건이다
     if (kind === "exam") {
       if (!document.querySelectorAll('input[name="type"]:checked').length) { setStatus("문제 유형을 하나 이상 고르세요.", true); return; }
@@ -1988,6 +2002,20 @@
         line(sec, i, "why", "왜 그런가: "),
         line(sec, i, "example", "예시: "),
         line(sec, i, "pitfall", "헷갈리기 쉬운 곳: "),
+        // 족보: 문제 원문은 그대로 두고, 정답·해설은 눌러야 보인다. 반복 출제는 꼬리표로
+        Array.isArray(sec.past) && sec.past.length
+          ? el("ol", { class: "past-list" },
+              ...sec.past.filter((q) => q && q.q).map((q, k) => el("li", { class: "past-item" },
+                el("p", { class: "past-q", text: stripBlanks(q.q) }),
+                q.seen ? el("span", { class: "past-seen", text: q.seen }) : null,
+                el("p", { class: "past-a" },
+                  el("b", { text: "정답 " }),
+                  ...blankNodes(`{{${stripBlanks(q.a) || "—"}}}`, `pa${i}.${k}`),
+                  q.note ? el("span", { class: "past-note", text: " " + stripBlanks(q.note) }) : null),
+                q.source ? el("p", { class: "src", text: q.source }) : null,
+                docEdit ? docDrop("이 문제 지우기",
+                  () => editDoc((ss) => { ss[i].past.splice(k, 1); if (!ss[i].past.length) delete ss[i].past; })) : null)))
+          : null,
         // 확인 문제: 읽고 바로 풀어 보는 것. 답은 눌러야 보인다 (빈칸과 같은 방식)
         Array.isArray(sec.quiz) && sec.quiz.length
           ? el("div", { class: "quiz" },
@@ -2022,6 +2050,8 @@
       if (sec.why) out.push("왜 그런가: " + sec.why);
       if (sec.example) out.push("예시: " + sec.example);
       if (sec.pitfall) out.push("헷갈리기 쉬운 곳: " + sec.pitfall);
+      for (const q of sec.past || []) if (q?.q) out.push(
+        `${stripBlanks(q.q)}\n  정답: ${stripBlanks(q.a || "")}${q.note ? " — " + stripBlanks(q.note) : ""}${q.seen ? `  [${q.seen}]` : ""}`);
       for (const q of sec.quiz || []) if (q?.q) out.push(`Q. ${stripBlanks(q.q)}  →  ${stripBlanks(q.a || "")}`);
       if (sec.figure) out.push("[그림 있음 — 사이트에서 보세요]");
       if (sec.source) out.push("(" + sec.source + ")");
