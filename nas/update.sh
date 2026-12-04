@@ -13,6 +13,20 @@ set -eu
 APP=${APP:-/volume1/docker/gichul}
 REPO=${REPO:-jmc0511/gichul}
 BRANCH=${BRANCH:-main}
+# 여기는 나스 안에서 돌아가야 한다. 맥에서 실행하면 /volume1 이 없어 엉뚱한 곳에 쏟아진다
+if [ ! -d "$APP" ]; then
+  echo "'$APP' 폴더가 없습니다."
+  echo "이 스크립트는 **나스 안에서** 돌려야 합니다 (맥이 아니라)."
+  echo "  · DSM > 제어판 > 작업 스케줄러 > 만들기 > 사용자 정의 스크립트, 또는"
+  echo "  · 나스에 SSH 로 들어가서 실행"
+  echo "폴더 위치가 다르면: APP=/내/경로 sh update.sh"
+  exit 1
+fi
+if [ ! -f "$APP/docker-compose.yml" ]; then
+  echo "'$APP' 이 처리기 폴더가 아닌 것 같습니다 (docker-compose.yml 이 없어요)."
+  exit 1
+fi
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
