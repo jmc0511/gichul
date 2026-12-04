@@ -1965,9 +1965,13 @@
             onclick: () => editDoc((ss) => { ss.splice(i, 1); }) }) : null),
         // 요약: 요점 · 용어 · 공식
         listOf(sec, i, "points", null, (t, i2, k) => [text("span", null, String(t), (ss, v) => { ss[i2].points[k] = v; }, `p${i2}.${k}`)]),
-        listOf(sec, i, "terms", "terms", (t, i2, k) => [
-          docField("b", null, (t?.term || "") + (docEdit ? "" : ":"), (ss, v) => { ss[i2].terms[k].term = v.replace(/:$/, ""); }),
-          text("span", null, t?.meaning || "", (ss, v) => { ss[i2].terms[k].meaning = v; }, `t${i2}.${k}`)]),
+        // 빈칸 모드에서는 뜻을 보여 주고 용어를 가린다. 그래야 요점에서 가린 말의 답이
+        // 바로 아래 용어 목록에 그대로 보이지 않고, 외우는 방향도 '뜻 → 용어'로 맞는다
+        listOf(sec, i, "terms", "terms", (t, i2, k) => blankMode
+          ? [el("b", null, ...blankNodes(`{{${t?.term || ""}}}`, `tn${i2}.${k}`)),
+             el("span", { text: " " + stripBlanks(t?.meaning || "") })]
+          : [docField("b", null, (t?.term || "") + (docEdit ? "" : ":"), (ss, v) => { ss[i2].terms[k].term = v.replace(/:$/, ""); }),
+             docField("span", null, t?.meaning || "", (ss, v) => { ss[i2].terms[k].meaning = v; })]),
         listOf(sec, i, "formulas", "formulas", (t, i2, k) => [docField("span", null, String(t), (ss, v) => { ss[i2].formulas[k] = v; })]),
         // 설명: 본문 · 왜 · 예시 · 헷갈리는 지점
         line(sec, i, "body", ""),
