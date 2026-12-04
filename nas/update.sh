@@ -48,10 +48,15 @@ rev_of() {
   ) | hash_stdin | cut -c1-10
 }
 
+# DSM 작업 스케줄러는 출력을 따로 켜지 않으면 안 보여 준다. 중요한 줄은 파일로도 남긴다.
+# (bash 의 >(tee) 는 여기서 못 쓴다 — 나스의 sh 는 그 문법을 모른다)
+LOG="$APP/update.log"
+note() { echo "$1"; echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "$LOG" 2>/dev/null || true; }
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-echo "내려받는 중: $REPO ($BRANCH)"
+note "내려받는 중: $REPO ($BRANCH)"
 curl -fsSL "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" | tar xz -C "$TMP"
 SRC=$(find "$TMP" -maxdepth 1 -type d -name 'gichul-*' | head -1)
 [ -d "$SRC/nas" ] || { echo "내려받은 것이 이상합니다"; exit 1; }
@@ -66,26 +71,36 @@ done
 NEW=$(rev_of "$SRC/nas")
 OLD=$(cat "$APP/.deployed-rev" 2>/dev/null || echo none)
 if [ "$NEW" = "$OLD" ]; then
-  echo "바뀐 것 없음 ($NEW) — 그대로 둡니다"
+  note "바뀐 것 없음 ($NEW) — 그대로 둡니다"
   exit 0
 fi
-echo "새 코드: $OLD -> $NEW"
+note "새 코드: $OLD -> $NEW"
 
 for f in $FILES; do cp -f "$SRC/nas/$f" "$APP/$f"; done
-echo "파일 복사 완료"
+note "파일 복사 완료"
 
 cd "$APP"
-if docker compose version >/dev/null 2>&1; then DC="docker compose"; else DC="docker-compose"; fi
-$DC restart gichul-worker
-echo "처리기 다시 시작"
+# compose 로 먼저, 안 되면 컨테이너 이름으로. DSM Container Manager 가 만든 컨테이너는
+# compose 프로젝트 이름이 달라서 compose 쪽이 못 찾는 일이 있다
+if docker compose version >/dev/null 2>&1 && docker compose restart gichul-worker 2>/dev/null; then
+  note "처리기 다시 시작 (compose)"
+elif docker-compose restart gichul-worker 2>/dev/null; then
+  note "처리기 다시 시작 (docker-compose)"
+elif docker restart gichul-worker >/dev/null 2>&1; then
+  note "처리기 다시 시작 (docker restart)"
+else
+  note "재시작하지 못했습니다. 아래를 확인해 주세요:"
+  echo "  docker ps -a --format '{{.Names}}'  ← 'gichul-worker' 가 있나요?"
+  exit 1
+fi
 
 # 올라간 코드가 맞는지 지문으로 확인한다 (컨테이너 안에서 읽는 그대로)
 sleep 5
 GOT=$(rev_of "$APP")
 if [ "$GOT" = "$NEW" ]; then
   echo "$NEW" > "$APP/.deployed-rev"
-  echo "확인 완료 · 코드 지문 $GOT"
+  note "확인 완료 · 코드 지문 $GOT"
 else
-  echo "지문이 안 맞습니다 (기대 $NEW, 실제 ${GOT:-읽지 못함}) — 다시 시도해 주세요"
+  note "지문이 안 맞습니다 (기대 $NEW, 실제 ${GOT:-읽지 못함}) — 다시 시도해 주세요"
   exit 1
 fi
