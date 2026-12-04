@@ -9,6 +9,11 @@ alter table public.requests drop constraint if exists requests_kind_check;
 alter table public.requests add constraint requests_kind_check
   check (kind = any (array['exam', 'summary', 'explain', 'past']));
 
+-- exams 에도 같은 규칙이 따로 있다. 여기를 빼먹으면 만들기는 다 해 놓고 저장할 때 터진다.
+alter table public.exams drop constraint if exists exams_kind_check;
+alter table public.exams add constraint exams_kind_check
+  check (kind = any (array['exam', 'summary', 'explain', 'past']));
+
 -- 확인
-select pg_get_constraintdef(oid) as 지금_규칙
-  from pg_constraint where conname = 'requests_kind_check';
+select conrelid::regclass::text as 표, pg_get_constraintdef(oid) as 지금_규칙
+  from pg_constraint where conname in ('requests_kind_check', 'exams_kind_check');
