@@ -10,6 +10,10 @@
 # git 이 없어도 되게 tar.gz 로 받는다 (시놀로지 기본 설치에 git 이 없다).
 set -eu
 
+# DSM 작업 스케줄러는 PATH 가 빈약해서 docker 를 못 찾는다
+PATH="$PATH:/usr/local/bin:/usr/bin:/bin:/usr/syno/bin"
+export PATH
+
 APP=${APP:-/volume1/docker/gichul}
 REPO=${REPO:-jmc0511/gichul}
 BRANCH=${BRANCH:-main}
@@ -27,6 +31,23 @@ if [ ! -f "$APP/docker-compose.yml" ]; then
   exit 1
 fi
 
+command -v docker >/dev/null 2>&1 || { echo "docker 를 찾지 못했습니다. Container Manager 가 켜져 있는지 보세요."; exit 1; }
+
+# 처리기가 읽는 파일들 (rev.mjs 의 CODE_FILES 와 같은 차례여야 한다)
+FILES="runner.mjs queue.mjs rev.mjs package.json PROMPT-exam.md PROMPT-summary.md PROMPT-explain.md PROMPT-past.md PROMPT-ink.md PROMPT-ink-text.md PROMPT-critique.md"
+
+# rev.mjs 와 똑같은 지문을 셸만으로 낸다 (나스 호스트에는 node 가 없다).
+# 이름 + NUL + 내용 + NUL 을 차례로 이어 붙여 sha256, 앞 10자.
+hash_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d" " -f1
+  else openssl dgst -sha256 | sed "s/^.*= *//"; fi
+}
+rev_of() {
+  ( cd "$1" || exit 1
+    for f in $FILES; do printf "%s" "$f"; printf "\000"; cat "$f"; printf "\000"; done
+  ) | hash_stdin | cut -c1-10
+}
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
@@ -36,14 +57,13 @@ SRC=$(find "$TMP" -maxdepth 1 -type d -name 'gichul-*' | head -1)
 [ -d "$SRC/nas" ] || { echo "내려받은 것이 이상합니다"; exit 1; }
 
 # 처리기가 읽는 파일만 덮어쓴다. 목록은 rev.mjs 가 들고 있는 것과 같아야 한다
-for f in runner.mjs queue.mjs rev.mjs package.json PROMPT-exam.md PROMPT-summary.md \
-         PROMPT-explain.md PROMPT-past.md PROMPT-ink.md PROMPT-ink-text.md PROMPT-critique.md; do
+for f in $FILES; do
   [ -f "$SRC/nas/$f" ] || { echo "빠진 파일: $f"; exit 1; }
 done
 
 # 바뀐 게 없으면 아무것도 하지 않는다.
 # 예약 실행으로 돌릴 때 중요하다 — 괜히 재시작하면 쓰고 있던 시험지가 끊긴다.
-NEW=$(cd "$SRC/nas" && node rev.mjs 2>/dev/null || docker run --rm -v "$SRC/nas:/s:ro" -w /s node:22-slim node rev.mjs)
+NEW=$(rev_of "$SRC/nas")
 OLD=$(cat "$APP/.deployed-rev" 2>/dev/null || echo none)
 if [ "$NEW" = "$OLD" ]; then
   echo "바뀐 것 없음 ($NEW) — 그대로 둡니다"
@@ -51,10 +71,7 @@ if [ "$NEW" = "$OLD" ]; then
 fi
 echo "새 코드: $OLD -> $NEW"
 
-for f in runner.mjs queue.mjs rev.mjs package.json PROMPT-exam.md PROMPT-summary.md \
-         PROMPT-explain.md PROMPT-past.md PROMPT-ink.md PROMPT-ink-text.md PROMPT-critique.md; do
-  cp -f "$SRC/nas/$f" "$APP/$f"
-done
+for f in $FILES; do cp -f "$SRC/nas/$f" "$APP/$f"; done
 echo "파일 복사 완료"
 
 cd "$APP"
@@ -64,7 +81,7 @@ echo "처리기 다시 시작"
 
 # 올라간 코드가 맞는지 지문으로 확인한다 (컨테이너 안에서 읽는 그대로)
 sleep 5
-GOT=$(docker exec gichul-worker node /app/src/rev.mjs 2>/dev/null || echo "")
+GOT=$(rev_of "$APP")
 if [ "$GOT" = "$NEW" ]; then
   echo "$NEW" > "$APP/.deployed-rev"
   echo "확인 완료 · 코드 지문 $GOT"
