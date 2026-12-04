@@ -113,6 +113,40 @@ export async function resetStaleReports() {
   return rows.length;
 }
 
+/* ---------- 서술형 첨삭 (critiques) ----------
+   손글씨(ink)와 같은 흐름이다. 다만 결과가 JSON 한 덩어리이고, 답안 원문은
+   끝나면 바로 비운다 — 학생이 쓴 글을 처리기가 오래 들고 있을 이유가 없다. */
+export async function critiquePending() {
+  return call("GET", "/critiques?status=eq.pending&select=id&order=created_at.asc&limit=5");
+}
+export async function critiqueClaim(id) {
+  const got = await call("PATCH", `/critiques?id=eq.${id}&status=eq.pending`, { status: "working", started_at: new Date().toISOString() });
+  if (!got.length) return null;   // 다른 처리기가 가져감
+  const [row] = await call("GET", `/critiques?id=eq.${id}&select=exam_id,q_index,answer`);
+  return row;
+}
+export async function critiqueFinish(id, verdict, feedback) {
+  await call("PATCH", `/critiques?id=eq.${id}`, { status: "done", verdict, feedback, answer: "", finished_at: new Date().toISOString() });
+}
+export async function critiqueFail(id, reason) {
+  await call("PATCH", `/critiques?id=eq.${id}`, { status: "error", error: String(reason).slice(0, 200), answer: "", finished_at: new Date().toISOString() });
+}
+export async function critiqueResetStale(minutes = 10) {
+  const since = new Date(Date.now() - minutes * 60 * 1000).toISOString();
+  const rows = await call("PATCH", `/critiques?status=eq.working&started_at=lt.${since}`, { status: "pending", started_at: null });
+  return rows.length;
+}
+export async function purgeCritiques(hours = 72) {
+  return rpc("purge_old_critiques", { keep_hours: hours });
+}
+/** 시험지 한 문제 (첨삭에 쓸 문제·모범답안·해설) */
+export async function examQuestion(examId, idx) {
+  const [e] = await call("GET", `/exams?id=eq.${examId}&select=questions,title,subject&limit=1`);
+  if (!e || !Array.isArray(e.questions)) return null;
+  const q = e.questions[idx];
+  return q ? { q, title: e.title, subject: e.subject } : null;
+}
+
 /* ---------- 요청에 딸린 그림 (Storage: request-images) ---------- */
 const BUCKET = "request-images";
 function storageHeaders(extra = {}) {

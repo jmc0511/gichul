@@ -678,7 +678,7 @@
   // 첫 onAuthStateChange 가 오기 전에는 로그인 상태를 모른다. 그 전에 보내면 멀쩡한 계정을 두고
   // 게스트로 새로 로그인해 버릴 수 있어, 정해질 때까지 기다린다
   let authSettled = false;
-  const OUT_LABEL = { request: "출제 요청", regen: "문제 다시 만들기", ink: "손글씨 읽기", report: "문제 신고", coupon: "쿠폰 등록" };
+  const OUT_LABEL = { request: "출제 요청", regen: "문제 다시 만들기", ink: "손글씨 읽기", report: "문제 신고", coupon: "쿠폰 등록", critique: "서술형 첨삭" };
   let flushing = false;
 
   async function outAdd(kind, label, data) {
@@ -718,6 +718,7 @@
     if (row.kind === "ink") return sendQueuedInk(d);
     if (row.kind === "report") return sendQueuedReport(d);
     if (row.kind === "coupon") return sendQueuedCoupon(d);
+    if (row.kind === "critique") return sendQueuedCritique(d);
     return Promise.resolve({ ok: false });   // 모르는 것은 버린다
   }
 
@@ -793,6 +794,18 @@
     if (error) throw error;
     if (!data?.ok) return { ok: false, msg: `담아 둔 쿠폰을 등록하지 못했어요 — ${COUPON_MSG[data?.reason] || "확인해 주세요."}` };
     return { ok: true, msg: "담아 둔 쿠폰을 등록했어요." };
+  }
+
+  async function sendQueuedCritique(d) {
+    const r = await runCritique(d.exam, d.idx, d.answer);
+    if (r.error) return { ok: false, msg: `담아 둔 ${d.idx + 1}번 첨삭: ${r.error}` };
+    // 보던 시험지가 그대로면 바로 보여 주고, 아니면 다음에 그 시험지를 열 때 보인다
+    const was = curExamId;
+    curExamId = d.exam;
+    saveCrit(d.idx, r);
+    curExamId = was;
+    if (was === d.exam) renderAll();
+    return { ok: true, msg: `담아 둔 ${d.idx + 1}번 답안을 첨삭했어요.` };
   }
 
   async function renderOutbox() {
@@ -3239,8 +3252,100 @@
         el("button", { type: "button", class: v === true ? "on-ok" : "", onclick: () => { state.self[i] = true; renderAll(); recordResults(); }, text: "맞음" }),
         el("button", { type: "button", class: v === false ? "on-no" : "", onclick: () => { state.self[i] = false; renderAll(); recordResults(); }, text: "틀림" })
       ));
+      // 서술형은 '맞음/틀림' 둘로 가를 수 없다. 무엇이 빠졌는지 짚어 주는 쪽이 쓸모 있다
+      box.append(critiqueBox(q, i));
     }
     return box;
+  }
+
+  /* ---------- 서술형 첨삭 ----------
+     지금까지 서술형은 모범답안을 보여 주고 '맞음/틀림'을 학생이 직접 골랐다. 자기 답이
+     왜 모자란지는 알 수 없었다. 답안을 보내면 모범답안·채점 포인트와 견줘 짚어 준다.
+     결과는 이 기기에만 남는다 (gichul.critiques). */
+  const CRIT_KEY = "gichul.critiques";
+  const CRIT_MSG = {
+    empty: "답안이 너무 짧아요. 조금 더 쓰고 눌러 주세요.",
+    too_long: "답안이 너무 길어요.",
+    no_exam: "이 문제를 찾지 못했어요.",
+    limit_ip: "오늘은 첨삭을 더 받을 수 없어요. 내일 다시 해 주세요.",
+    open: "앞선 첨삭이 끝나면 눌러 주세요."
+  };
+  const VERDICT_CLS = { "잘함": "good", "보통": "ok", "모자람": "bad" };
+  const critKey = (i) => `${curExamId || "x"}:${i}`;
+  const loadCrit = () => load(CRIT_KEY, {});
+  function saveCrit(i, val) {
+    const all = loadCrit();
+    if (val) all[critKey(i)] = val; else delete all[critKey(i)];
+    const keys = Object.keys(all);
+    if (keys.length > 60) for (const k of keys.slice(0, keys.length - 60)) delete all[k];
+    store(CRIT_KEY, all);
+  }
+
+  function critiqueBox(q, i) {
+    const got = loadCrit()[critKey(i)];
+    const wrap = el("div", { class: "crit" });
+    const msg = el("p", { class: "crit-msg", hidden: true });
+    const answer = typeof state.answers[i] === "string" ? state.answers[i].trim() : "";
+
+    if (got) {
+      const row = (label, items, cls) => items?.length
+        ? el("div", { class: "crit-row " + cls },
+            el("b", { text: label }),
+            el("ul", null, ...items.map((t) => el("li", { text: t }))))
+        : null;
+      wrap.append(
+        el("div", { class: "crit-head" },
+          el("span", { class: "crit-verdict v-" + (VERDICT_CLS[got.verdict] || "ok"), text: got.verdict || "보통" }),
+          got.score ? el("span", { class: "crit-score", text: got.score }) : null,
+          el("button", { type: "button", class: "link", text: "다시 받기",
+            onclick: () => { saveCrit(i, null); renderAll(); } })),
+        row("잘한 점", got.good, "good"),
+        row("빠진 것", got.miss, "miss"),
+        row("이렇게 고치면", got.fix, "fix"));
+      return wrap;
+    }
+
+    const btn = el("button", { type: "button", class: "btn", text: "첨삭 받기" });
+    btn.addEventListener("click", async () => {
+      if (!sb) { msg.textContent = "사이트 설정이 끝나지 않았어요."; msg.hidden = false; return; }
+      if (!answer) { msg.textContent = "답을 쓴 뒤에 눌러 주세요."; msg.hidden = false; return; }
+      if (offline()) {
+        const ok = await outAdd("critique", `${i + 1}번 답안`, { exam: curExamId, idx: i, answer });
+        msg.textContent = ok ? "인터넷이 없어서 담아 뒀어요. 연결되면 첨삭을 받아 올게요." : "담아 두지 못했어요.";
+        msg.hidden = false;
+        return;
+      }
+      btn.disabled = true;
+      msg.textContent = "읽는 중…"; msg.hidden = false;
+      try {
+        const r = await runCritique(curExamId, i, answer);
+        if (r.error) { msg.textContent = r.error; btn.disabled = false; return; }
+        saveCrit(i, r);
+        renderAll();
+      } catch (e) {
+        msg.textContent = "첨삭을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.";
+        btn.disabled = false;
+      }
+    });
+    wrap.append(el("div", { class: "crit-ask" }, btn,
+      el("span", { class: "crit-tip", text: "내 답안을 모범답안과 견줘 빠진 것을 짚어 줘요" })), msg);
+    return wrap;
+  }
+
+  /** 첨삭 한 건: 보내고 끝날 때까지 기다린다 */
+  async function runCritique(exam, idx, answer) {
+    const { data, error } = await sb.rpc("critique_new", { exam, idx, answer });
+    if (error) throw error;
+    if (!data?.ok) return { error: CRIT_MSG[data?.reason] || "보내지 못했어요." };
+    notifyWorker("critique");
+    for (let n = 0; n < 90; n++) {
+      await new Promise((ok) => setTimeout(ok, n < 6 ? 1000 : 2000));
+      const { data: r } = await sb.rpc("critique_get", { c_id: data.id });
+      if (!r || r.status === "gone") return { error: "첨삭이 사라졌어요." };
+      if (r.status === "error") return { error: r.error || "첨삭하지 못했어요." };
+      if (r.status === "done") return { verdict: r.verdict, ...(r.feedback || {}) };
+    }
+    return { error: "시간이 오래 걸려요. 잠시 뒤 다시 눌러 주세요." };
   }
 
   function renderOmr() {

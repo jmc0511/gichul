@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 export const CODE_FILES = [
   "runner.mjs", "queue.mjs", "rev.mjs", "package.json",
   "PROMPT-exam.md", "PROMPT-summary.md", "PROMPT-explain.md", "PROMPT-past.md",
-  "PROMPT-ink.md", "PROMPT-ink-text.md"
+  "PROMPT-ink.md", "PROMPT-ink-text.md", "PROMPT-critique.md"
 ];
 
 export function codeRev(dirUrl) {

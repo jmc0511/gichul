@@ -631,6 +631,24 @@ details.more summary em.set { color: var(--omr); font-weight: 600; }
 .notice-bar { background: var(--omr-soft); color: var(--ink); }
 /* 빈칸노트: 요약에서 외울 말을 가린 칸. 눌러서 하나씩 연다.
    가린 칸도 글자 수만큼 자리를 차지해서(app.js 에서 min-width) 줄바꿈이 덜 흔들린다 */
+/* 서술형 첨삭: 내 답안에서 무엇이 빠졌는지 */
+.crit { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.crit-ask { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.crit-tip { color: var(--muted); font-size: .86rem; }
+.crit-msg { margin: 6px 0 0; color: var(--muted); font-size: .9rem; }
+.crit-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.crit-verdict { padding: 2px 10px; border-radius: 999px; font-size: .84rem; font-weight: 700; }
+.crit-verdict.v-good { background: #e6f4ea; color: #1b7f3b; }
+.crit-verdict.v-ok { background: var(--omr-soft); color: var(--omr); }
+.crit-verdict.v-bad { background: #fdeaea; color: #b3261e; }
+.crit-score { color: var(--muted); font-size: .88rem; }
+.crit-row { margin: 6px 0; }
+.crit-row b { font-size: .9rem; }
+.crit-row ul { margin: 2px 0 0; padding-left: 1.3em; }
+.crit-row.good b { color: #1b7f3b; }
+.crit-row.miss b { color: #b3261e; }
+@media print { .crit-ask, .crit-msg { display: none; } }
+
 /* 족보 정리: 문제 원문은 그대로, 정답은 눌러야 보인다 */
 .past-list { margin: 8px 0 0; padding-left: 1.4em; }
 .past-item { margin-bottom: 14px; }

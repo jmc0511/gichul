@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 import { codeRev } from "./rev.mjs";
-import { pending, claim, finish, failReq, setProgress, stillWanted, resetStale, broadcast, downloadImage, uploadFigure, earlierQuestions, examQuestions, finishRegen, heartbeat, cleanup, openReports, claimReports, examSource, replaceQuestion, closeReports, resetStaleReports, inkPending, inkClaim, inkFinish, inkFail, inkResetStale, purgeInk, SUPABASE_URL, SUPABASE_SECRET } from "./queue.mjs";
+import { pending, claim, finish, failReq, setProgress, stillWanted, resetStale, broadcast, downloadImage, uploadFigure, earlierQuestions, examQuestions, finishRegen, heartbeat, cleanup, openReports, claimReports, examSource, replaceQuestion, closeReports, resetStaleReports, inkPending, inkClaim, inkFinish, inkFail, inkResetStale, purgeInk, critiquePending, critiqueClaim, critiqueFinish, critiqueFail, critiqueResetStale, purgeCritiques, examQuestion, SUPABASE_URL, SUPABASE_SECRET } from "./queue.mjs";
 
 const INTERVAL = (parseInt(process.env.POLL_SECONDS, 10) || 30) * 1000;
 const MAX_PARALLEL = parseInt(process.env.MAX_PARALLEL, 10) || 3;
@@ -29,6 +29,11 @@ const INK_RULE = readFileSync(new URL("./PROMPT-ink.md", import.meta.url), "utf8
 const INK_TEXT_RULE = readFileSync(new URL("./PROMPT-ink-text.md", import.meta.url), "utf8");
 // 지금 올라가 있는 코드의 지문. 내 컴퓨터에서 `node nas/rev.mjs` 와 같은 값이어야 한다(rev.mjs 설명 참고)
 const REV = codeRev(new URL("./", import.meta.url));
+// 서술형 첨삭: 학생이 쓴 답안을 모범답안과 견준다
+const CRITIQUE_RULE = readFileSync(new URL("./PROMPT-critique.md", import.meta.url), "utf8");
+const CRITIQUE_TIMEOUT = 3 * 60 * 1000;
+const MAX_CRITIQUE = 2;
+const critiqueRunning = new Set();
 const INK_TIMEOUT = 90 * 1000;
 const MAX_INK = 2;
 const inkRunning = new Set();
@@ -499,6 +504,7 @@ async function housekeeping() {
     lastCleanup = now;
     cleanup().then((r) => log(`청소: 자료 비운 요청 ${r.purged}개, 지운 그림 ${r.files}개`)).catch((e) => log("청소 실패:", e.message));
     purgeInk().then((n) => { if (n) log(`청소: 하루 지난 손글씨 ${n}건 지움`); }).catch((e) => log("손글씨 청소 실패:", e.message));
+    purgeCritiques().then((n) => { if (n) log(`청소: 오래된 첨삭 ${n}건 지움`); }).catch((e) => log("첨삭 청소 실패:", e.message));
   }
 }
 
@@ -554,6 +560,57 @@ async function handleInk(id) {
     inkRunning.delete(id);
   }
 }
+/* 학생 답안 한 건 첨삭. 문제·모범답안·해설은 시험지에서 가져온다 */
+async function handleCritique(id) {
+  critiqueRunning.add(id);
+  try {
+    const row = await critiqueClaim(id);
+    if (!row) return;                       // 다른 처리기가 가져감
+    const t0 = Date.now();
+    const found = await examQuestion(row.exam_id, row.q_index);
+    if (!found) { await critiqueFail(id, "문제를 찾지 못했어요"); return; }
+    const q = found.q;
+    const ask = [
+      `[문제]\n${q.question || ""}`,
+      q.passage ? `[제시문]\n${q.passage}` : null,
+      `[모범답안]\n${q.answer || "(없음)"}`,
+      q.explanation ? `[해설·채점 포인트]\n${q.explanation}` : null,
+      `[배점] ${q.points || 5}점`,
+      q.limit ? `[분량] ${q.limit}자 안팎` : null,
+      "",
+      "[학생이 쓴 답안]",
+      row.answer
+    ].filter((x) => x != null).join("\n");
+
+    const out = await askClaude([{ type: "text", text: `${CRITIQUE_RULE}\n\n${ask}\n\n[다시 한 번] 첨삭 JSON 하나만 출력하세요.` }],
+      () => {}, null, CRITIQUE_TIMEOUT);
+    const fb = parseJson(out);
+    const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.trim()).slice(0, 6) : []);
+    const verdict = ["잘함", "보통", "모자람"].includes(fb.verdict) ? fb.verdict : "보통";
+    await critiqueFinish(id, verdict, {
+      score: typeof fb.score === "string" ? fb.score.slice(0, 20) : null,
+      good: list(fb.good), miss: list(fb.miss), fix: list(fb.fix)
+    });
+    broadcast("crit-" + id, "done", { status: "done" });
+    log(`[첨삭 ${short(id)}] ${verdict} (${Math.round((Date.now() - t0) / 1000)}초)`);
+  } catch (e) {
+    await critiqueFail(id, e.message).catch(() => {});
+    broadcast("crit-" + id, "done", { status: "error" });
+    log(`[첨삭 ${short(id)}] 실패: ${e.message}`);
+  } finally {
+    critiqueRunning.delete(id);
+  }
+}
+async function checkCritiques() {
+  if (critiqueRunning.size >= MAX_CRITIQUE) return;
+  try {
+    for (const r of await critiquePending()) {
+      if (critiqueRunning.size >= MAX_CRITIQUE) break;
+      if (!critiqueRunning.has(r.id)) handleCritique(r.id);
+    }
+  } catch (e) { log("첨삭 확인 실패:", e.message); }
+}
+
 async function checkInk() {
   if (inkRunning.size >= MAX_INK) return;
   try {
@@ -597,6 +654,7 @@ async function check() {
   housekeeping();
   reviewPush();
   checkInk(); // 사람이 기다리는 일이라 출제보다 먼저
+  checkCritiques();
   try {
     // 멈춘 것 되살리기는 1분마다 본다 (5분이면 3분 기준이 무색해진다)
     if (Date.now() - lastStaleCheck > 60 * 1000) {
@@ -607,6 +665,8 @@ async function check() {
       if (m) log(`멈춰 있던 신고 ${m}건을 다시 열기`);
       const k = await inkResetStale().catch(() => 0);
       if (k) log(`멈춰 있던 손글씨 ${k}건을 다시 대기열로`);
+      const c = await critiqueResetStale();
+      if (c) log(`멈춰 있던 첨삭 ${c}건을 다시 대기열로`);
     }
     if (running.size < MAX_PARALLEL) {
       for (const r of await pending()) {
@@ -627,6 +687,7 @@ sb.channel("queue")
   .on("broadcast", { event: "new" }, () => kick())
   .on("broadcast", { event: "report" }, () => kick())
   .on("broadcast", { event: "ink" }, () => { checkInk(); })
+  .on("broadcast", { event: "critique" }, () => { checkCritiques(); })
   .subscribe((status) => log("실시간 알림:", status));
 
 log(`처리기 시작 (실시간 알림 + ${INTERVAL / 1000}초 간격 확인, 동시 ${MAX_PARALLEL}개${MODEL ? ", 모델 " + MODEL : ""}) · 코드 ${REV}`);
