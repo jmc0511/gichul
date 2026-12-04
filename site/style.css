@@ -631,6 +631,18 @@ details.more summary em.set { color: var(--omr); font-weight: 600; }
 .notice-bar { background: var(--omr-soft); color: var(--ink); }
 /* 빈칸노트: 요약에서 외울 말을 가린 칸. 눌러서 하나씩 연다.
    가린 칸도 글자 수만큼 자리를 차지해서(app.js 에서 min-width) 줄바꿈이 덜 흔들린다 */
+/* 약점 지도: 푼 기록과 오답노트를 맞춰 "뭘 더 봐야 하는지" */
+.weak { margin-top: 18px; }
+.wk-group { margin-bottom: 12px; padding: 10px 12px; background: var(--card, #fff); border: 1px solid var(--line); border-radius: 12px; }
+.wk-group > b { display: block; margin-bottom: 8px; font-size: .9rem; color: var(--muted); }
+.wk-row { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.wk-k { flex: 0 0 72px; font-weight: 600; font-size: .92rem; }
+.wk-k.wide { flex: 1 1 auto; min-width: 0; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wk-bar { flex: 1 1 auto; min-width: 60px; height: 8px; border-radius: 999px; background: var(--omr-soft); overflow: hidden; }
+.wk-bar i { display: block; height: 100%; background: #e2574c; }
+.wk-n { flex: 0 0 auto; color: var(--muted); font-size: .86rem; font-variant-numeric: tabular-nums; }
+@media print { .weak { display: none; } }
+
 /* 서술형 첨삭: 내 답안에서 무엇이 빠졌는지 */
 .crit { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
 .crit-ask { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

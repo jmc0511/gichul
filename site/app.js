@@ -2355,8 +2355,52 @@
   }
 
   // 채점 결과를 오답노트에 반영
+  /* ---------- 푼 기록 ----------
+     오답노트는 '틀린 것'만 모은다. 그래서 "서술형에 약하다" 같은 말을 할 수 없었다 — 분모가 없으니까.
+     채점할 때마다 **그 회차의 집계를 통째로 다시 써서** 넣어 둔다. 여러 번 불려도(서술형은
+     '맞음/틀림'을 하나씩 누를 때마다 불린다) 겹쳐 세지 않는다. 오답노트 풀이는 세지 않는다 —
+     거기 있는 문제는 이미 한 번 틀린 것이라 정답률을 왜곡한다. */
+  const TRY_KEY = "gichul.tries";
+  const TRY_MAX = 200;
+  function recordTries() {
+    if (curExamId === NOTE_ID || !state.round) return;
+    const bucket = { type: {}, subject: {}, src: {} };
+    const add = (into, k, wrong) => {
+      if (!k) return;
+      const c = into[k] || (into[k] = { n: 0, x: 0 });
+      c.n++; if (wrong) c.x++;
+    };
+    state.exam.questions.forEach((q, i) => {
+      const decided = q.type === "mc" || q.type === "ox" || state.self[i] != null;
+      if (!decided) return;
+      const wrong = !isRight(i);
+      add(bucket.type, q.type || "mc", wrong);
+      add(bucket.subject, state.exam.subject || "", wrong);
+      add(bucket.src, String(q.source || "").trim(), wrong);
+    });
+    const all = load(TRY_KEY, {});
+    all[`${curExamId || "x"}:${state.round}`] = bucket;
+    const keys = Object.keys(all);
+    if (keys.length > TRY_MAX) for (const k of keys.slice(0, keys.length - TRY_MAX)) delete all[k];
+    store(TRY_KEY, all);
+  }
+  /** 회차별 집계를 하나로 더한다 */
+  function tryTotals() {
+    const out = { type: {}, subject: {}, src: {} };
+    for (const round of Object.values(load(TRY_KEY, {}))) {
+      for (const field of ["type", "subject", "src"]) {
+        for (const [k, c] of Object.entries(round?.[field] || {})) {
+          const t = out[field][k] || (out[field][k] = { n: 0, x: 0 });
+          t.n += c.n || 0; t.x += c.x || 0;
+        }
+      }
+    }
+    return out;
+  }
+
   function recordResults() {
     if (!state.exam || state.isExample || !state.graded) return;
+    recordTries();
     const inNote = curExamId === NOTE_ID;
     let wrongs = loadWrongs();
     let added = 0, moved = 0, graduated = 0;
@@ -2472,6 +2516,80 @@
   }
 
   // 오답노트 화면: 오늘 복습·전체·다음 복습, 오답 모의고사, 과목 고르기, 문제 목록
+  /* ---------- 약점 지도 ----------
+     오답노트는 '틀린 문제'를 보여 줄 뿐, "그래서 뭘 더 봐야 하는가"는 답하지 않았다.
+     푼 기록(gichul.tries)과 오답노트를 맞춰 보면 Claude 를 한 번도 부르지 않고 답할 수 있다. */
+  const TYPE_NAME = { mc: "객관식", ox: "O/X", short: "단답형", essay: "서술형" };
+  function weakMap(pool) {
+    const t = tryTotals();
+    const rate = (c) => c.n ? Math.round((c.n - c.x) / c.n * 100) : null;
+    // 푼 게 너무 적으면 비율이 거짓말을 한다
+    const types = Object.entries(t.type).filter(([, c]) => c.n >= 3)
+      .map(([k, c]) => ({ k, name: TYPE_NAME[k] || k, ...c, pct: rate(c) })).sort((a, b) => a.pct - b.pct);
+    const srcs = Object.entries(t.src).filter(([k, c]) => k && c.x > 0)
+      .map(([k, c]) => ({ k, ...c, pct: rate(c) })).sort((a, b) => b.x - a.x || a.pct - b.pct).slice(0, 4);
+    const again = pool.filter((w) => (w.count || 1) >= 2).sort((a, b) => b.count - a.count).slice(0, 4);
+    if (!types.length && !srcs.length && !again.length) return null;
+
+    const bar = (x, n) => {
+      const pct = n ? Math.round(x / n * 100) : 0;
+      return el("span", { class: "wk-bar", title: `${n}문제 중 ${x}개 틀림` },
+        el("i", { style: `width:${pct}%` }));
+    };
+    return el("section", { class: "weak" },
+      el("p", { class: "section-t", text: "약점 지도" }),
+      types.length ? el("div", { class: "wk-group" },
+        el("b", { text: "유형별" }),
+        ...types.map((x) => el("div", { class: "wk-row" },
+          el("span", { class: "wk-k", text: x.name }),
+          bar(x.x, x.n),
+          el("span", { class: "wk-n", text: `${x.n - x.x}/${x.n}` })))) : null,
+      srcs.length ? el("div", { class: "wk-group" },
+        el("b", { text: "자주 틀리는 곳" }),
+        ...srcs.map((x) => el("div", { class: "wk-row" },
+          el("span", { class: "wk-k wide", title: x.k, text: x.k }),
+          bar(x.x, x.n),
+          el("span", { class: "wk-n", text: `${x.x}개 틀림` }),
+          el("button", { type: "button", class: "link", text: "여기만 다시",
+            onclick: () => focusOn(x.k) })))) : null,
+      again.length ? el("div", { class: "wk-group" },
+        el("b", { text: "되풀이해서 틀린 문제" }),
+        ...again.map((w) => el("div", { class: "wk-row" },
+          el("span", { class: "wk-k wide", text: plainU(w.q?.question || "").slice(0, 60) }),
+          el("span", { class: "wk-n", text: `${w.count}번` })))) : null);
+  }
+
+  /** '여기만 다시': 출제 조건의 추가 요청에 범위를 적어 두고 출제 화면으로 */
+  function focusOn(source) {
+    const where = String(source).replace(/\s+p\.?\s*[\d\-~,\s]+$/, "").trim() || source;
+    const pages = (String(source).match(/p\.?\s*([\d\-~,\s]+)$/) || [])[1];
+    const extra = $("extra");
+    const line = `${where}${pages ? ` ${pages.trim()}쪽` : ""} 위주로 내 주세요.`;
+    extra.value = extra.value.includes(line) ? extra.value : (extra.value ? extra.value.trim() + " " : "") + line;
+    extra.dispatchEvent(new Event("input", { bubbles: true }));
+    go("make");
+    setStatus(`'추가 요청'에 ${where} 범위를 적어 뒀어요. 자료를 고르고 보내면 그쪽 위주로 나와요.`);
+  }
+
+  /* 받은 첨삭 모아 보기. 같은 실수를 되풀이하는지는 한 건씩 봐서는 안 보인다 */
+  function critiqueRoll() {
+    const rows = Object.entries(loadCrit())
+      .map(([k, v]) => ({ k, ...v }))
+      .filter((v) => v && v.verdict)
+      .sort((a, b) => (b.at || 0) - (a.at || 0));
+    if (!rows.length) return null;
+    const n = (v) => rows.filter((r) => r.verdict === v).length;
+    return el("section", { class: "weak" },
+      el("p", { class: "section-t", text: `내 첨삭 ${rows.length}` }),
+      el("div", { class: "wk-group" },
+        el("b", { text: `잘함 ${n("잘함")} · 보통 ${n("보통")} · 모자람 ${n("모자람")}` }),
+        ...rows.slice(0, 6).map((r) => el("div", { class: "wk-row" },
+          el("span", { class: "crit-verdict v-" + (VERDICT_CLS[r.verdict] || "ok"), text: r.verdict }),
+          el("span", { class: "wk-k wide", title: r.q || "", text: r.q || "(문제 없음)" }),
+          r.score ? el("span", { class: "wk-n", text: r.score }) : null)),
+        rows.length > 6 ? el("p", { class: "crit-msg", text: `그 밖에 ${rows.length - 6}건은 각 시험지에서 볼 수 있어요.` }) : null));
+  }
+
   function renderNotePage() {
     const box = $("notePage");
     const wrongs = loadWrongs();
@@ -2493,6 +2611,9 @@
       el("div", { class: "stat" + (due ? " hot" : "") }, el("b", { text: String(due) }), el("span", { text: "오늘 복습할 문제" })),
       el("div", { class: "stat" }, el("b", { text: String(pool.length) }), el("span", { text: noteFilter.subject ? noteFilter.subject + " 전체" : "오답노트 전체" })),
       el("div", { class: "stat" }, el("b", { text: nextDue ? day(nextDue) : "–" }), el("span", { text: "다음 복습" })));
+
+    const weak = weakMap(pool);
+    const roll = critiqueRoll();
 
     const actions = el("div", { class: "note-acts" },
       el("button", { type: "button", class: "btn primary", text: due ? `오늘 복습 ${due}문항 풀기` : "전체 풀기", onclick: () => openWrongNote({ due: !!due, mock: 0 }) }),
@@ -2536,7 +2657,7 @@
         w.from ? el("p", { class: "from", text: "출처 · " + w.from }) : null);
     }));
     const push = reviewPushRow();
-    box.replaceChildren(stats, actions, ...(push ? [push] : []), ...(mock ? [mock] : []), ...(chips ? [el("p", { class: "section-t", text: "과목" }), chips] : []),
+    box.replaceChildren(stats, actions, ...(push ? [push] : []), ...(weak ? [weak] : []), ...(roll ? [roll] : []), ...(mock ? [mock] : []), ...(chips ? [el("p", { class: "section-t", text: "과목" }), chips] : []),
       el("p", { class: "section-t", text: `문제 ${pool.length}` + (pool.length > list.length ? ` · 앞의 ${list.length}개만 보여요` : "") }), items);
     renderMath(items);
   }
@@ -3320,7 +3441,7 @@
       try {
         const r = await runCritique(curExamId, i, answer);
         if (r.error) { msg.textContent = r.error; btn.disabled = false; return; }
-        saveCrit(i, r);
+        saveCrit(i, { ...r, q: plainU(q.question || "").slice(0, 120), subject: state.exam?.subject || "", at: Date.now() });
         renderAll();
       } catch (e) {
         msg.textContent = "첨삭을 받지 못했어요. 잠시 뒤 다시 시도해 주세요.";
