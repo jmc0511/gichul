@@ -15,6 +15,7 @@ PATH="$PATH:/usr/local/bin:/usr/bin:/bin:/usr/syno/bin"
 export PATH
 
 APP=${APP:-/volume1/docker/gichul}
+CONTAINER=${CONTAINER:-gichul-worker}
 REPO=${REPO:-jmc0511/gichul}
 BRANCH=${BRANCH:-main}
 # 여기는 나스 안에서 돌아가야 한다. 맥에서 실행하면 /volume1 이 없어 엉뚱한 곳에 쏟아진다
@@ -80,27 +81,37 @@ for f in $FILES; do cp -f "$SRC/nas/$f" "$APP/$f"; done
 note "파일 복사 완료"
 
 cd "$APP"
-# compose 로 먼저, 안 되면 컨테이너 이름으로. DSM Container Manager 가 만든 컨테이너는
-# compose 프로젝트 이름이 달라서 compose 쪽이 못 찾는 일이 있다
-if docker compose version >/dev/null 2>&1 && docker compose restart gichul-worker 2>/dev/null; then
-  note "처리기 다시 시작 (compose)"
-elif docker-compose restart gichul-worker 2>/dev/null; then
-  note "처리기 다시 시작 (docker-compose)"
-elif docker restart gichul-worker >/dev/null 2>&1; then
-  note "처리기 다시 시작 (docker restart)"
-else
-  note "재시작하지 못했습니다. 아래를 확인해 주세요:"
-  echo "  docker ps -a --format '{{.Names}}'  ← 'gichul-worker' 가 있나요?"
+# 컨테이너 이름으로 먼저 돌린다. 이 나스는 compose 프로젝트 이름이 'g' 라서
+# 폴더 이름으로 프로젝트를 짐작하는 docker compose 는 서비스를 못 찾는다.
+started_at() { docker inspect -f "{{.State.StartedAt}}" "$CONTAINER" 2>/dev/null || echo ""; }
+BEFORE=$(started_at)
+[ -n "$BEFORE" ] || { note "'$CONTAINER' 컨테이너를 찾지 못했습니다 (docker ps -a 로 이름을 확인해 주세요)"; exit 1; }
+
+if docker restart "$CONTAINER" >/dev/null 2>&1; then :
+elif docker compose restart "$CONTAINER" >/dev/null 2>&1; then :
+elif docker-compose restart "$CONTAINER" >/dev/null 2>&1; then :
+else note "재시작 명령이 실패했습니다"; exit 1; fi
+
+# **정말 다시 떴는지** 본다. 여기가 지난번에 빠져 있었다:
+# 파일만 복사하고 재시작이 안 됐는데도 성공으로 치고 .deployed-rev 를 적는 바람에,
+# 그다음부터는 '바뀐 것 없음'으로 넘어가 영영 반영되지 않았다.
+i=0
+while [ $i -lt 20 ]; do
+  AFTER=$(started_at)
+  [ -n "$AFTER" ] && [ "$AFTER" != "$BEFORE" ] && break
+  i=$((i + 1)); sleep 2
+done
+if [ "${AFTER:-}" = "$BEFORE" ] || [ -z "${AFTER:-}" ]; then
+  note "재시작이 안 됐습니다 (시작 시각이 그대로: $BEFORE)"
   exit 1
 fi
+note "처리기 다시 시작됨 ($AFTER)"
 
-# 올라간 코드가 맞는지 지문으로 확인한다 (컨테이너 안에서 읽는 그대로)
-sleep 5
 GOT=$(rev_of "$APP")
 if [ "$GOT" = "$NEW" ]; then
-  echo "$NEW" > "$APP/.deployed-rev"
+  echo "$NEW" > "$APP/.deployed-rev"   # 재시작을 확인한 뒤에만 적는다
   note "확인 완료 · 코드 지문 $GOT"
 else
-  note "지문이 안 맞습니다 (기대 $NEW, 실제 ${GOT:-읽지 못함}) — 다시 시도해 주세요"
+  note "지문이 안 맞습니다 (기대 $NEW, 실제 ${GOT:-읽지 못함})"
   exit 1
 fi
