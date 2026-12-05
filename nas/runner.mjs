@@ -6,10 +6,22 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 import { codeRev } from "./rev.mjs";
-import { pending, claim, finish, failReq, setProgress, stillWanted, resetStale, broadcast, downloadImage, uploadFigure, earlierQuestions, examQuestions, finishRegen, heartbeat, cleanup, openReports, claimReports, examSource, replaceQuestion, closeReports, resetStaleReports, inkPending, inkClaim, inkFinish, inkFail, inkResetStale, purgeInk, critiquePending, critiqueClaim, critiqueFinish, critiqueFail, critiqueResetStale, purgeCritiques, examQuestion, SUPABASE_URL, SUPABASE_SECRET } from "./queue.mjs";
+import { pending, claim, finish, failReq, setProgress, stillWanted, resetStale, broadcast, downloadImage, uploadFigure, earlierQuestions, examQuestions, finishRegen, heartbeat, limits, cleanup, openReports, claimReports, examSource, replaceQuestion, closeReports, resetStaleReports, inkPending, inkClaim, inkFinish, inkFail, inkResetStale, purgeInk, critiquePending, critiqueClaim, critiqueFinish, critiqueFail, critiqueResetStale, purgeCritiques, examQuestion, SUPABASE_URL, SUPABASE_SECRET } from "./queue.mjs";
 
 const INTERVAL = (parseInt(process.env.POLL_SECONDS, 10) || 30) * 1000;
-const MAX_PARALLEL = parseInt(process.env.MAX_PARALLEL, 10) || 3;
+// DB(limits.max_parallel)가 있으면 그 값을 쓴다. 환경 변수는 DB 를 못 읽을 때의 바닥값.
+// 컨테이너를 다시 만들지 않고 바꾸려고 이렇게 한다 — 실행 중에는 compose YAML 이 읽기 전용이다.
+let MAX_PARALLEL = parseInt(process.env.MAX_PARALLEL, 10) || 3;
+async function readLimits() {
+  try {
+    const l = await limits();
+    const n = parseInt(l?.max_parallel, 10);
+    if (n >= 1 && n <= 20 && n !== MAX_PARALLEL) {
+      log(`동시 처리 ${MAX_PARALLEL} -> ${n} (limits)`);
+      MAX_PARALLEL = n;
+    }
+  } catch (e) { /* 못 읽으면 쓰던 값 그대로 */ }
+}
 const MODEL = process.env.CLAUDE_MODEL || "";
 // '빠르게'(하이쿠) 선택지는 2026-12-05 에 걷어냈다. 같은 자료·같은 조건으로 한 번씩 재 보니
 // 50초 대 57초로 **더 느리면서** 10문항 중 9개만 내고, 객관식 정답이 2·3번 두 가지만 나왔다
@@ -496,6 +508,7 @@ async function housekeeping() {
   const now = Date.now();
   if (now - lastBeat > 5 * 60 * 1000) {
     lastBeat = now;
+    readLimits();   // 한도를 바꾸면 다음 신호 때 따라온다 (재시작 없이)
     heartbeat({ running: running.size, max: MAX_PARALLEL, since: BOOTED, model: MODEL || "기본", rev: REV }).catch((e) => log("상태 기록 실패:", e.message));
   }
   // 시작 1분 뒤 한 번, 그다음은 하루에 한 번
@@ -706,6 +719,7 @@ function listen() {
 }
 listen();
 
+await readLimits();
 log(`처리기 시작 (실시간 알림 + ${INTERVAL / 1000}초 간격 확인, 동시 ${MAX_PARALLEL}개${MODEL ? ", 모델 " + MODEL : ""}) · 코드 ${REV}`);
 
 for (;;) {

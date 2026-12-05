@@ -227,6 +227,12 @@ export async function failReq(id, reason, detail) {
 }
 
 /** 처리기가 살아 있다는 표시 (관리자 화면용) */
+/** 운영 한도. 지금은 동시 처리 수만 쓴다 (컨테이너를 다시 만들지 않고 바꾸려고 DB 에 둔다) */
+export async function limits() {
+  const [row] = await call("GET", "/limits?id=eq.1&select=max_parallel");
+  return row || null;
+}
+
 export async function heartbeat(info) {
   await call("PATCH", "/worker_status?id=eq.1", { seen_at: new Date().toISOString(), info });
 }
