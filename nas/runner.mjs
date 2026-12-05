@@ -154,6 +154,67 @@ function parseDoc(raw) {
   return doc;
 }
 
+/* ---------- 긴 시험지를 둘로 나눠 동시에 만들기 ----------
+   시간은 거의 전부 '글 쓰는 시간'이라 문항 수에 정비례한다. 요청의 65%가 20문항이고
+   그게 평균 135초였다. 자료를 앞뒤로 갈라 두 번 동시에 돌리면 절반쯤으로 줄고,
+   각 호출이 자료 절반씩만 받으므로 입력 토큰 합계는 그대로다.
+
+   잃는 것: 자료 앞과 뒤를 **한 문제에서 동시에** 묻는 종합·논술 문제.
+   최근 30일 1,083문항 중 근거가 양쪽 절반에 걸친 것은 7개(0.65%)였고, 그마저도
+   대부분 논술이라 아래에서 논술이 섞인 요청은 나누지 않는다. 경계는 조금 겹쳐 둔다. */
+const SPLIT_MIN_Q = 15;        // 이보다 적으면 나눠도 得이 적다
+const SPLIT_MIN_CHARS = 8000;  // 자료가 짧으면 나눌 것이 없다
+
+/** 자료를 앞뒤 두 토막으로. 못 나누겠으면 null (그러면 지금까지처럼 한 번에 만든다) */
+function splitMaterial(material) {
+  const m = String(material || "");
+  const pastAt = m.indexOf("===== 족보(지난 시험)");
+  const body = pastAt >= 0 ? m.slice(0, pastAt) : m;
+  const past = pastAt >= 0 ? "\n\n" + m.slice(pastAt) : "";   // 족보는 경향 참고라 양쪽에 다 붙인다
+  if (body.length < SPLIT_MIN_CHARS) return null;
+
+  // 쪽 머리말만 고른다. "[이 쪽의 그림: 첨부 이미지 #2]" 같은 줄도 같은 모양이라 걸러야 한다
+  const PAGE_MARK = /\n\[(?:p\.\d+|슬라이드 \d+|사진|\d+번째 부분)\]\n/g;
+  const marks = [...body.matchAll(PAGE_MARK)].map((x) => x.index);
+  if (marks.length < 6) return null;
+  const nearest = (frac) => {
+    const want = body.length * frac;
+    return marks.reduce((best, i) => (Math.abs(i - want) < Math.abs(best - want) ? i : best), marks[0]);
+  };
+  const cutA = nearest(0.55), cutB = nearest(0.45);
+  if (cutB <= 0 || cutA <= cutB) return null;
+
+  // 뒤 토막이 파일 가운데서 시작하면 어느 파일인지 모른다 — 바로 앞의 '===== …' 줄을 붙여 준다
+  const headBefore = (i) => {
+    // 맨 앞 머리말은 앞에 줄바꿈이 없어서 lastIndexOf 로는 못 찾는다
+    const at = body.lastIndexOf("\n===== ", i);
+    const from = at >= 0 ? at + 1 : (body.startsWith("===== ") ? 0 : -1);
+    if (from < 0) return "";
+    const end = body.indexOf("\n", from);
+    return end > from ? body.slice(from, end + 1) : "";
+  };
+  const a = body.slice(0, cutA);
+  const bHead = body.slice(cutB).startsWith("=====") ? "" : headBefore(cutB);
+  const b = bHead + body.slice(cutB);
+  if (a.length < 1500 || b.length < 1500) return null;
+  return [a + past, b + past];
+}
+
+/** 이 토막에 그 그림이 속하는지 — 자료에 그 쪽 표시가 남아 있으면 속한다 */
+function imageInHalf(half, label) {
+  const tag = String(label || "").match(/(p\.\d+|슬라이드 \d+|\d+번째 부분|사진)/);
+  return tag ? half.includes(`[${tag[1]}]`) : true;   // 못 알아보면 양쪽에 넣는다
+}
+
+/** 나눠 만들 수 있는 요청인지 */
+function canSplit(row, kind, regen, total) {
+  if (kind !== "exam" || regen) return false;
+  if (!(total >= SPLIT_MIN_Q)) return false;
+  // 논술은 제시문 여러 개를 엮는 것이 본질이라 나누면 망가진다
+  if (/논술/.test(row.instructions || "")) return false;
+  return true;
+}
+
 /* ---------- 문제에 붙일 그림 ---------- */
 function validCrop(c) {
   if (!Array.isArray(c) || c.length !== 4 || c.some((v) => typeof v !== "number" || !isFinite(v))) return null;
@@ -279,17 +340,27 @@ async function handle(id) {
       }
     }
 
-    const content = [];
+    // 그림을 받아 둔다 (어느 토막에 붙일지는 아래에서 정한다)
+    const pics = [];
     for (const im of row.images || []) {
       try {
         const buf = await downloadImage(im.path);
         imgBufs.set(parseInt(im.path.split("/").pop(), 10), buf); // 파일 이름 = 이미지 번호
-        content.push({ type: "text", text: im.label }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: buf.toString("base64") } });
+        pics.push({ label: im.label, buf });
       } catch (e) { log(`[${short(id)}] ${e.message}`); }
     }
-    const nImg = content.length / 2;
-    if (nImg) log(`[${short(id)}] 그림 ${nImg}장 함께 보냄`);
-    content.push({ type: "text", text: `${RULES[kind]}\n\n${row.instructions}${retryNote}\n\n[공부자료 원문]\n${row.material}${nImg ? `\n\n[첨부 이미지] 위에 자료 속 그림 ${nImg}장을 붙였습니다. 본문의 "[이 쪽의 그림: 첨부 이미지 #n]" 표시와 이미지 이름으로 어느 쪽 그림인지 알 수 있습니다.` : ""}\n\n[다시 한 번] 위 형식의 JSON 하나만 출력하세요.` });
+    if (pics.length) log(`[${short(id)}] 그림 ${pics.length}장 함께 보냄`);
+
+    /** 자료 한 토막으로 보낼 내용 한 벌 */
+    const buildContent = (material, instructions, note) => {
+      const mine = pics.filter((x) => imageInHalf(material, x.label));
+      const c = [];
+      for (const x of mine) c.push({ type: "text", text: x.label },
+        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: x.buf.toString("base64") } });
+      c.push({ type: "text", text: `${RULES[kind]}\n\n${instructions}${retryNote}${note || ""}\n\n[공부자료 원문]\n${material}${mine.length ? `\n\n[첨부 이미지] 위에 자료 속 그림 ${mine.length}장을 붙였습니다. 본문의 "[이 쪽의 그림: 첨부 이미지 #n]" 표시와 이미지 이름으로 어느 쪽 그림인지 알 수 있습니다.` : ""}\n\n[다시 한 번] 위 형식의 JSON 하나만 출력하세요.` });
+      return c;
+    };
+    const content = buildContent(row.material, row.instructions);
     // 요청마다 모델이 다를 수 있다 ('빠르게'를 고른 요청은 가벼운 모델로)
     const useModel = MODEL;
     let lastShown = 0, lastDb = 0, lastCount = -1, sentQ = 0;
@@ -314,13 +385,81 @@ async function handle(id) {
       if (now - lastDb > 4000) { lastDb = now; setProgress(id, label).then((ok) => { if (!ok) cancel(); }).catch(() => {}); }
     };
 
-    let exam, lastErr;
-    for (let attempt = 1; attempt <= 2 && !exam && !cancelled; attempt++) {
-      try {
-        const out = await askClaude(content, onText, (p) => { proc = p; }, RUN_TIMEOUT, useModel);
-        exam = isExam ? parseExam(out) : parseDoc(out);
+    /* 나눠 만들 때의 진행 상황. 두 스트림을 합쳐 한 숫자로 보여 주고,
+       먼저 푸는 미리 보기는 앞 토막이 0번부터, 뒤 토막이 nA 번부터 자리를 맡는다
+       (사이트가 from 으로 그 자리에 끼워 넣는다 — 번호가 어긋나지 않는다) */
+    const partText = ["", ""], partSent = [0, 0];
+    const onPart = (k, _n) => (text) => {
+      partText[k] = text;
+      const nA = Math.ceil(total / 2);
+      const sum = partText.reduce((a, t) => a + (t.match(/"question"\s*:/g) || []).length, 0);
+      if (sum <= lastCount) return;
+      lastCount = sum;
+      const now = Date.now();
+      const label = total ? `문항 ${Math.min(sum, total)}/${total} 작성 중` : `문항 ${sum}개 작성 중`;
+      if (now - lastShown > 800) {
+        lastShown = now;
+        let fresh = null, from = 0;
+        const done = partialQuestions(text);
+        if (done.length > partSent[k]) {
+          fresh = done.slice(partSent[k], partSent[k] + 5);
+          from = (k ? nA : 0) + partSent[k];
+          partSent[k] = Math.min(done.length, partSent[k] + 5);
+        }
+        broadcast("req-" + id, "update", { status: "working", progress: label,
+          title: partialTitle(partText[0] || text), ...(fresh ? { partial: fresh, from } : {}) });
       }
-      catch (e) { lastErr = e; if (!cancelled) log(`[${short(id)}] ${attempt}번째 시도 실패: ${e.message}`); }
+      if (now - lastDb > 4000) { lastDb = now; setProgress(id, label).then((ok) => { if (!ok) cancel(); }).catch(() => {}); }
+    };
+
+    // 긴 시험지는 자료를 앞뒤로 갈라 동시에 만든다 (위 splitMaterial 설명)
+    const halves = canSplit(row, kind, regen, total) ? splitMaterial(row.material) : null;
+
+    let exam, lastErr;
+    if (halves) {
+      const nA = Math.ceil(total / 2), nB = total - nA;
+      log(`[${short(id)}] 둘로 나눠 동시 출제 (앞 ${nA}문항 ${halves[0].length}자 / 뒤 ${nB}문항 ${halves[1].length}자)`);
+      // 각 토막은 자기 몫만 만든다. 번호는 앞 토막이 0.., 뒤 토막이 nA.. 를 맡는다
+      const part = (half, n, where) => {
+        const inst = row.instructions.replace(/정확히\s*\d+\s*문항/, `정확히 ${n}문항`);
+        const note = `\n\n[나눠 출제] 이 요청은 자료를 둘로 나눠 동시에 만듭니다. 지금 보이는 것은 자료의 **${where}**뿐입니다.`
+          + ` 아래 자료 안에서만 ${n}문항을 내세요. 보이지 않는 쪽의 내용은 묻지 마세요.`;
+        return { inst, note, half, n };
+      };
+      const jobs = [part(halves[0], nA, "앞쪽"), part(halves[1], nB, "뒤쪽")];
+      const procs = [];
+      const got = await Promise.all(jobs.map((j, k) => (async () => {
+        for (let attempt = 1; attempt <= 2 && !cancelled; attempt++) {
+          try {
+            const out = await askClaude(buildContent(j.half, j.inst, j.note), onPart(k, j.n),
+              (pr) => { procs[k] = pr; proc = { kill: (sig) => procs.forEach((x) => x?.kill(sig)) }; }, RUN_TIMEOUT, useModel);
+            return parseExam(out);
+          } catch (e) {
+            lastErr = e;
+            if (!cancelled) log(`[${short(id)}] ${k ? "뒤" : "앞"}쪽 ${attempt}번째 시도 실패: ${e.message}`);
+          }
+        }
+        return null;
+      })()));
+      const qs = [];
+      const seen = new Set();
+      for (const [k, r] of got.entries()) {
+        for (const q of (r?.questions || []).slice(0, jobs[k].n)) {
+          const key = String(q?.question || "").replace(/\s+/g, "").slice(0, 60);
+          if (!key || seen.has(key)) continue;   // 겹친 구간에서 같은 문제가 나올 수 있다
+          seen.add(key); qs.push(q);
+        }
+      }
+      if (qs.length) exam = { title: got[0]?.title || got[1]?.title || "", subject: got[0]?.subject || got[1]?.subject, questions: qs };
+      if (got.some((r) => !r)) log(`[${short(id)}] 한쪽이 실패해 ${qs.length}문항으로 마무리`);
+    } else {
+      for (let attempt = 1; attempt <= 2 && !exam && !cancelled; attempt++) {
+        try {
+          const out = await askClaude(content, onText, (p) => { proc = p; }, RUN_TIMEOUT, useModel);
+          exam = isExam ? parseExam(out) : parseDoc(out);
+        }
+        catch (e) { lastErr = e; if (!cancelled) log(`[${short(id)}] ${attempt}번째 시도 실패: ${e.message}`); }
+      }
     }
     if (cancelled || !(await stillWanted(id))) { cancelled = true; return; }
     if (!exam) throw lastErr;
