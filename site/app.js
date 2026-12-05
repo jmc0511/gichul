@@ -3694,7 +3694,42 @@
   });
 
   // 출제 조건: 바꿀 때마다 보내기 카드 요약을 고침. '자세히'는 펼친 상태를 기억
-  on("condStep", "change", () => { applyKindUI(); renderSend(); });
+  /* ---------- 지난 조건 기억 ----------
+     20문항을 고르는 사람이 65%인데 기본은 10이라, 거의 모두가 매번 같은 클릭을 다시 했다.
+     마지막에 쓴 조건을 그대로 꺼내 준다. 기본값을 20으로 바꾸지 않는 이유는, 5문항만
+     뽑던 사람에게는 그게 개악이기 때문이다 — 사람마다 다른 값을 기억하는 편이 맞다.
+     빼는 것 둘: 출력 종류(kind)는 '족보 정리'로 기억돼 있으면 자료 없이 보내 실패하고,
+     과목명·추가 요청 같은 글칸은 다른 자료에 그대로 따라붙으면 엉뚱한 주문이 된다. */
+  const COND_KEY = "gichul.cond";
+  const COND_SKIP = new Set(["kind", "noteSubject"]);
+  function saveCond() {
+    const box = $("condStep");
+    if (!box) return;
+    const radios = {}, checks = {};
+    for (const i of box.querySelectorAll("input[name]")) {
+      if (COND_SKIP.has(i.name)) continue;
+      if (i.type === "radio") { if (i.checked) radios[i.name] = i.value; }
+      else if (i.type === "checkbox") (checks[i.name] ||= []).push(...(i.checked ? [i.value] : []));
+    }
+    store(COND_KEY, { radios, checks });
+  }
+  function restoreCond() {
+    const box = $("condStep");
+    const saved = load(COND_KEY, null);
+    if (!box || !saved) return;
+    for (const [name, val] of Object.entries(saved.radios || {})) {
+      const i = box.querySelector(`input[type=radio][name="${CSS.escape(name)}"][value="${CSS.escape(val)}"]`);
+      if (i) i.checked = true;
+    }
+    for (const [name, vals] of Object.entries(saved.checks || {})) {
+      const all = [...box.querySelectorAll(`input[type=checkbox][name="${CSS.escape(name)}"]`)];
+      // 저장된 게 하나도 안 맞으면(칸이 바뀌었거나 빈 값) 지금 화면을 건드리지 않는다
+      if (!all.length || !vals.some((v) => all.some((i) => i.value === v))) continue;
+      for (const i of all) i.checked = vals.includes(i.value);
+    }
+  }
+
+  on("condStep", "change", () => { saveCond(); applyKindUI(); renderSend(); });
   on("condStep", "input", renderSend);
   const more = $("more");
   more.open = load("gichul.more", true) !== false; // 기본은 펼침, 접어 두면 기억
@@ -3705,6 +3740,7 @@
   if (curExamId === NOTE_ID) examBack = "wrong";
   renderAll();
   if (state.timer) ensureTick(); // 시험 모드 중에 새로고침했으면 이어서 (시간이 지났으면 바로 채점)
+  restoreCond(); // 지난번에 쓰던 조건을 꺼내 둔다 (applyKindUI 보다 먼저)
   applyKindUI(); // 출력 종류에 맞는 조건 칸만 보이게
   renderFiles();
   showOfflineBar();
