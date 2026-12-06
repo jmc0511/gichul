@@ -24,7 +24,7 @@ alter table public.user_data add constraint user_data_size check (pg_column_size
 -- 2) 로그인한 사용자(게스트 포함)도 지금까지 방문자(anon)가 하던 일을 그대로 할 수 있게
 grant insert (id, subject, files, pages, instructions, material, images) on public.requests to authenticated;
 drop policy if exists "signed-in users submit requests" on public.requests;
-create policy "signed-in users submit requests" on public.requests for insert to authenticated with check (true);
+create policy "signed-in users submit requests" on public.requests for insert to authenticated with check (auth.uid() = user_id);
 
 grant execute on function public.get_requests(uuid[]) to authenticated;
 grant execute on function public.get_exams(uuid[])    to authenticated;
