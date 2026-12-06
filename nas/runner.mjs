@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 import { codeRev } from "./rev.mjs";
-import { pending, claim, finish, failReq, setProgress, stillWanted, resetStale, broadcast, downloadImage, uploadFigure, earlierQuestions, examQuestions, finishRegen, heartbeat, limits, cleanup, openReports, claimReports, examSource, replaceQuestion, closeReports, resetStaleReports, inkPending, inkClaim, inkFinish, inkFail, inkResetStale, purgeInk, critiquePending, critiqueClaim, critiqueFinish, critiqueFail, critiqueResetStale, purgeCritiques, examQuestion, SUPABASE_URL, SUPABASE_SECRET } from "./queue.mjs";
+import { pending, claim, finish, failReq, setProgress, stillWanted, resetStale, broadcast, downloadImage, uploadFigure, earlierQuestions, examQuestions, finishRegen, heartbeat, limits, cleanup, openReports, claimReports, examSource, replaceQuestion, closeReports, resetStaleReports, restoreExam, inkPending, inkClaim, inkFinish, inkFail, inkResetStale, purgeInk, critiquePending, critiqueClaim, critiqueFinish, critiqueFail, critiqueResetStale, purgeCritiques, examQuestion, SUPABASE_URL, SUPABASE_SECRET } from "./queue.mjs";
 
 const INTERVAL = (parseInt(process.env.POLL_SECONDS, 10) || 30) * 1000;
 // DB(limits.max_parallel)가 있으면 그 값을 쓴다. 환경 변수는 DB 를 못 읽을 때의 바닥값.
@@ -549,9 +549,16 @@ async function fixReport(examId, idx) {
   const tag = `[신고 ${examId.slice(0, 8)} ${idx + 1}번]`;
   const started = Date.now();
   try {
-    const qs = await examQuestions(examId);
+    let qs = await examQuestions(examId);
+    // 신고해 놓고 시험지를 지우는 일이 잦다 (신고 24건 중 9건). 예전에는 여기서 그냥 포기했고
+    // 그 9건은 하나도 안 고쳐졌다. 신고에 남겨 둔 백업으로 되살려서 고친다.
+    let revived = false;
+    if (!qs) {
+      revived = await restoreExam(examId).catch(() => false);
+      if (revived) { qs = await examQuestions(examId); log(`${tag} 지워진 시험지를 백업으로 되살림`); }
+    }
     const old = qs?.[idx];
-    if (!old) { await closeReports(examId, idx, { auto_status: "stale", auto_note: "시험지나 문제가 지워짐" }, true); return; }
+    if (!old) { await closeReports(examId, idx, { auto_status: "stale", auto_note: "시험지도 백업도 없음" }, true); return; }
     // 신고한 뒤에 이미 문제가 바뀌었으면('문제 다시' 등) 손대지 않음
     const snap = claimed.find((r) => r.question)?.question;
     if (snap && String(snap.question) !== String(old.question)) {
@@ -597,7 +604,9 @@ async function fixReport(examId, idx) {
       } catch (e) { lastErr = e; log(`${tag} ${attempt}번째 시도 실패: ${e.message}`); }
     }
     if (!reply) throw lastErr || new Error("응답 없음");
-    const summary = String(reply.summary || "").slice(0, 500);
+    // 되살려서 고친 것은 그렇게 적어 둔다 (관리 화면에서 사정을 알 수 있게)
+    const revivedNote = revived ? "[지워진 시험지를 백업으로 되살려 고침] " : "";
+    const summary = (revivedNote + String(reply.summary || "")).slice(0, 500);
 
     if (reply.verdict === "ok") {
       await closeReports(examId, idx, { auto_status: "ok", auto_note: summary }, true);

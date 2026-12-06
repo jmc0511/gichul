@@ -79,6 +79,19 @@ export async function openReports() {
   return call("GET", "/reports?resolved_at=is.null&auto_status=is.null&select=exam_id,q_index&order=created_at.asc&limit=20");
 }
 
+/** 지워진 시험지를 신고에 남겨 둔 백업으로 되살린다. 되살렸으면 true */
+export async function restoreExam(examId) {
+  const [r] = await call("GET", `/reports?exam_id=eq.${examId}&exam_backup=not.is.null&select=exam_backup&order=created_at.desc&limit=1`);
+  const b = r?.exam_backup;
+  if (!b?.id || !b.questions) return false;
+  // request_id 는 비운다 — 자료 요청은 이미 지워졌고, 되살린 시험지는 거기에 매이지 않는다
+  await call("POST", "/exams", {
+    id: b.id, title: b.title || "되살린 시험지", subject: b.subject ?? null,
+    kind: b.kind || "exam", questions: b.questions, sections: b.sections ?? null, request_id: null
+  });
+  return true;
+}
+
 /** 한 문제에 대한 열린 신고를 모두 '처리 중'으로 잡음. 다른 곳이 잡았으면 빈 배열 */
 export async function claimReports(examId, idx) {
   return call("PATCH", `/reports?exam_id=eq.${examId}&q_index=eq.${idx}&resolved_at=is.null&auto_status=is.null`, { auto_status: "working", auto_at: new Date().toISOString() });
