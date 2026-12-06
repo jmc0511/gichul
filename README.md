@@ -1,5 +1,7 @@
 # 기출 출제실 배포 가이드
 
+[![Checked by Trust](https://trust-backend-knnd76vaqq-du.a.run.app/api/badge/4311d573-ccb9-42c6-8d24-06eb11bb1e12/image)](https://trust-scan.me/?utm_source=badge&utm_content=jmc0511/gichul)
+
 ```
 기출출제실/
 ├─ site/                 ← 이 폴더만 배포 (HTML/CSS/JS)
