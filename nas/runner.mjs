@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 import { codeRev } from "./rev.mjs";
-import { pending, claim, finish, failReq, setProgress, stillWanted, resetStale, broadcast, downloadImage, uploadFigure, earlierQuestions, examQuestions, finishRegen, heartbeat, limits, cleanup, openReports, claimReports, examSource, replaceQuestion, closeReports, resetStaleReports, restoreExam, inkPending, inkClaim, inkFinish, inkFail, inkResetStale, purgeInk, critiquePending, critiqueClaim, critiqueFinish, critiqueFail, critiqueResetStale, purgeCritiques, examQuestion, SUPABASE_URL, SUPABASE_SECRET } from "./queue.mjs";
+import { pending, claim, finish, failReq, setProgress, stillWanted, resetStale, broadcast, downloadImage, uploadFigure, earlierQuestions, examQuestions, finishRegen, heartbeat, limits, cleanup, openReports, claimReports, examSource, replaceQuestion, closeReports, resetStaleReports, restoreExam, inkPending, inkClaim, inkFinish, inkFail, inkResetStale, purgeInk, critiquePending, critiqueClaim, critiqueFinish, critiqueFail, critiqueResetStale, purgeCritiques, examQuestion, tutorPending, tutorClaim, tutorFinish, tutorFail, tutorResetStale, purgeTutor, SUPABASE_URL, SUPABASE_SECRET } from "./queue.mjs";
 
 const INTERVAL = (parseInt(process.env.POLL_SECONDS, 10) || 30) * 1000;
 // DB(limits.max_parallel)가 있으면 그 값을 쓴다. 환경 변수는 DB 를 못 읽을 때의 바닥값.
@@ -46,6 +46,11 @@ const CRITIQUE_RULE = readFileSync(new URL("./PROMPT-critique.md", import.meta.u
 const CRITIQUE_TIMEOUT = 3 * 60 * 1000;
 const MAX_CRITIQUE = 2;
 const critiqueRunning = new Set();
+// AI 튜터: 문항 하나를 두고 되묻는 짧은 대화. 사람이 화면 앞에서 기다리므로 짧게 끊는다
+const TUTOR_RULE = readFileSync(new URL("./PROMPT-tutor.md", import.meta.url), "utf8");
+const TUTOR_TIMEOUT = 90 * 1000;
+const MAX_TUTOR = 3;
+const tutorRunning = new Set();
 const INK_TIMEOUT = 90 * 1000;
 const MAX_INK = 2;
 const inkRunning = new Set();
@@ -666,6 +671,7 @@ async function housekeeping() {
     cleanup().then((r) => log(`청소: 자료 비운 요청 ${r.purged}개, 지운 그림 ${r.files}개`)).catch((e) => log("청소 실패:", e.message));
     purgeInk().then((n) => { if (n) log(`청소: 하루 지난 손글씨 ${n}건 지움`); }).catch((e) => log("손글씨 청소 실패:", e.message));
     purgeCritiques().then((n) => { if (n) log(`청소: 오래된 첨삭 ${n}건 지움`); }).catch((e) => log("첨삭 청소 실패:", e.message));
+    purgeTutor().then((n) => { if (n) log(`청소: 오래된 튜터 대화 ${n}건 지움`); }).catch((e) => log("튜터 청소 실패:", e.message));
   }
 }
 
@@ -772,6 +778,99 @@ async function checkCritiques() {
   } catch (e) { log("첨삭 확인 실패:", e.message); }
 }
 
+/** 문항이 근거로 댄 쪽만 자료에서 뽑아 온다. 자료 전체를 보내면 느리고 비싸다.
+    인용된 쪽을 먼저 담고, 자리가 남으면 앞뒤 한 쪽씩 덤으로. 쪽 단위로만 자른다 */
+function citedPages(material, source, budget = 8000) {
+  const m = String(material || ""), src = String(source || "");
+  if (!m || !src) return "";
+  const exact = new Set(), near = new Set();
+  for (const x of src.matchAll(/p\.?\s*(\d{1,4})(?:\s*[-~]\s*(\d{1,4}))?/g)) {
+    const a = +x[1], b = Math.min(+(x[2] || x[1]), a + 12);
+    for (let i = a; i <= b; i++) exact.add(i);
+    near.add(a - 1); near.add(b + 1);
+  }
+  if (!exact.size) return "";
+  const blocks = new Map();
+  for (const b of m.split(/\n(?=\[(?:p\.\d+|슬라이드 \d+|사진|\d+번째 부분)\]\n)/)) {
+    const n = (b.match(/^\n?\[(?:p\.|슬라이드 )(\d+)\]/) || [])[1];
+    if (n) blocks.set(+n, b.trim());
+  }
+  const out = [];
+  let left = budget;
+  // 쪽 하나가 통째로 상한보다 크면(빽빽한 시험지 같은 것) 그 쪽을 잘라서라도 넣는다.
+  // 아무것도 안 넣으면 근거 없이 답하게 된다
+  const first = [...exact].sort((a, b) => a - b).find((n) => blocks.has(n));
+  if (first != null && blocks.get(first).length > budget) return blocks.get(first).slice(0, budget);
+  // 인용된 쪽이 먼저다 — 잘릴 때 정작 근거가 빠지면 안 된다
+  for (const set of [exact, near]) {
+    for (const n of [...set].sort((a, b) => a - b)) {
+      const b = blocks.get(n);
+      if (!b || exact.has(n) === false && out.includes(b)) continue;
+      if (out.includes(b) || b.length > left) continue;
+      out.push(b); left -= b.length + 1;
+    }
+  }
+  return out.join("\n");
+}
+
+/** 튜터 한 턴 */
+async function handleTutor(id) {
+  tutorRunning.add(id);
+  try {
+    const row = await tutorClaim(id);
+    if (!row) return;
+    const t0 = Date.now();
+    const found = await examQuestion(row.exam_id, row.q_index);
+    if (!found) { await tutorFail(id, "문제를 찾지 못했어요"); return; }
+    const q = found.q;
+    // 자료가 아직 남아 있으면(14일) 근거로 댄 쪽만 가져온다
+    let pages = "";
+    try {
+      const src = await examSource(row.exam_id);
+      pages = citedPages(src?.material, q.source);
+    } catch (e) { /* 자료가 없으면 문제와 해설만으로 답한다 */ }
+
+    const talk = Array.isArray(row.history)
+      ? row.history.filter((h) => h && (h.q || h.a))
+          .map((h) => `학생: ${String(h.q || "").slice(0, 500)}\n조교: ${String(h.a || "").slice(0, 800)}`).join("\n\n")
+      : "";
+    const ask = [
+      `[문제]\n${q.question || ""}`,
+      Array.isArray(q.choices) && q.choices.length ? `[보기]\n${q.choices.map((c, i) => `${i + 1}. ${c}`).join("\n")}` : null,
+      q.passage ? `[제시문]\n${String(q.passage).slice(0, 2000)}` : null,
+      `[정답] ${q.answer ?? "(없음)"}`,
+      q.explanation ? `[해설]\n${q.explanation}` : null,
+      pages ? `[자료 — 이 문제가 근거로 댄 쪽]\n${pages}` : "[자료] 원문이 없습니다. 위 해설과 널리 확립된 지식으로만 답하고, 모르면 모른다고 하세요.",
+      talk ? `[지금까지 주고받은 것]\n${talk}` : null,
+      "",
+      `[학생이 지금 묻는 것]\n${row.ask}`
+    ].filter(Boolean).join("\n\n");
+
+    const out = await askClaude([{ type: "text", text: `${TUTOR_RULE}\n\n${ask}\n\n[다시 한 번] 설명 글만, 세 문장에서 다섯 문장으로.` }],
+      () => {}, null, TUTOR_TIMEOUT);
+    const answer = String(out).trim().replace(/^```[a-z]*\s*/i, "").replace(/```\s*$/, "").slice(0, 2000);
+    if (!answer) { await tutorFail(id, "답을 만들지 못했어요"); return; }
+    await tutorFinish(id, answer);
+    broadcast("tutor-" + id, "done", { status: "done" });
+    log(`[튜터 ${short(id)}] ${answer.length}자 (${Math.round((Date.now() - t0) / 1000)}초${pages ? ", 자료 " + pages.length + "자" : ""})`);
+  } catch (e) {
+    await tutorFail(id, e.message).catch(() => {});
+    broadcast("tutor-" + id, "done", { status: "error" });
+    log(`[튜터 ${short(id)}] 실패: ${e.message}`);
+  } finally {
+    tutorRunning.delete(id);
+  }
+}
+async function checkTutor() {
+  if (tutorRunning.size >= MAX_TUTOR) return;
+  try {
+    for (const r of await tutorPending()) {
+      if (tutorRunning.size >= MAX_TUTOR) break;
+      if (!tutorRunning.has(r.id)) handleTutor(r.id);
+    }
+  } catch (e) { log("튜터 확인 실패:", e.message); }
+}
+
 async function checkInk() {
   if (inkRunning.size >= MAX_INK) return;
   try {
@@ -816,6 +915,7 @@ async function check() {
   reviewPush();
   checkInk(); // 사람이 기다리는 일이라 출제보다 먼저
   checkCritiques();
+  checkTutor();
   try {
     // 멈춘 것 되살리기는 1분마다 본다 (5분이면 3분 기준이 무색해진다)
     if (Date.now() - lastStaleCheck > 60 * 1000) {
@@ -828,6 +928,8 @@ async function check() {
       if (k) log(`멈춰 있던 손글씨 ${k}건을 다시 대기열로`);
       const c = await critiqueResetStale();
       if (c) log(`멈춰 있던 첨삭 ${c}건을 다시 대기열로`);
+      const tu = await tutorResetStale();
+      if (tu) log(`멈춰 있던 튜터 대화 ${tu}건을 다시 대기열로`);
     }
     if (running.size < MAX_PARALLEL) {
       for (const r of await pending()) {
@@ -854,6 +956,7 @@ function listen() {
     .on("broadcast", { event: "report" }, () => kick())
     .on("broadcast", { event: "ink" }, () => { checkInk(); })
     .on("broadcast", { event: "critique" }, () => { checkCritiques(); })
+    .on("broadcast", { event: "tutor" }, () => { checkTutor(); })
     .subscribe((status) => {
       log("실시간 알림:", status);
       if (status === "SUBSCRIBED") { if (rejoining) { clearTimeout(rejoining); rejoining = null; } return; }

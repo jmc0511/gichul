@@ -643,6 +643,21 @@ details.more summary em.set { color: var(--omr); font-weight: 600; }
 .wk-n { flex: 0 0 auto; color: var(--muted); font-size: .86rem; font-variant-numeric: tabular-nums; }
 @media print { .weak { display: none; } }
 
+/* AI 튜터: 문항 하나를 두고 되묻는 짧은 대화 */
+.tutor { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.tutor-ask { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tutor-tip { color: var(--muted); font-size: .86rem; }
+.tutor-log { margin-bottom: 8px; }
+.tutor-me { margin: 0 0 4px; padding: 6px 10px; border-radius: 12px 12px 4px 12px;
+  background: var(--omr); color: #fff; margin-left: auto; width: fit-content; max-width: 85%; }
+.tutor-ai { margin: 0 0 10px; padding: 6px 10px; border-radius: 12px 12px 12px 4px;
+  background: var(--omr-soft); width: fit-content; max-width: 92%; white-space: pre-wrap; }
+.tutor-row { display: flex; gap: 8px; align-items: flex-end; }
+.tutor-in { flex: 1 1 auto; min-width: 0; resize: vertical; font: inherit;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); }
+.tutor-in:focus { outline: 2px solid var(--omr); outline-offset: 1px; }
+@media print { .tutor { display: none; } }
+
 /* 서술형 첨삭: 내 답안에서 무엇이 빠졌는지 */
 .crit { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
 .crit-ask { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

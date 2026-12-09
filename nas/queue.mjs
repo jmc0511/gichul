@@ -160,6 +160,30 @@ export async function examQuestion(examId, idx) {
   return q ? { q, title: e.title, subject: e.subject } : null;
 }
 
+/* ---------- AI 튜터 (tutor) ----------
+   첨삭과 같은 흐름인데, 사람이 화면 앞에서 기다리므로 맥락을 작게 잡고 짧게 끊는다. */
+export async function tutorPending() {
+  return call("GET", "/tutor?status=eq.pending&select=id&order=created_at.asc&limit=5");
+}
+export async function tutorClaim(id) {
+  const got = await call("PATCH", `/tutor?id=eq.${id}&status=eq.pending`, { status: "working", started_at: new Date().toISOString() });
+  if (!got.length) return null;
+  const [row] = await call("GET", `/tutor?id=eq.${id}&select=exam_id,q_index,ask,history`);
+  return row;
+}
+export async function tutorFinish(id, answer) {
+  await call("PATCH", `/tutor?id=eq.${id}`, { status: "done", answer, ask: "", history: null, finished_at: new Date().toISOString() });
+}
+export async function tutorFail(id, reason) {
+  await call("PATCH", `/tutor?id=eq.${id}`, { status: "error", error: String(reason).slice(0, 200), ask: "", history: null, finished_at: new Date().toISOString() });
+}
+export async function tutorResetStale(minutes = 5) {
+  const since = new Date(Date.now() - minutes * 60 * 1000).toISOString();
+  const rows = await call("PATCH", `/tutor?status=eq.working&started_at=lt.${since}`, { status: "pending", started_at: null });
+  return rows.length;
+}
+export async function purgeTutor(hours = 48) { return rpc("purge_old_tutor", { keep_hours: hours }); }
+
 /* ---------- 요청에 딸린 그림 (Storage: request-images) ---------- */
 const BUCKET = "request-images";
 function storageHeaders(extra = {}) {

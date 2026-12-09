@@ -35,7 +35,7 @@ fi
 command -v docker >/dev/null 2>&1 || { echo "docker 를 찾지 못했습니다. Container Manager 가 켜져 있는지 보세요."; exit 1; }
 
 # 처리기가 읽는 파일들 (rev.mjs 의 CODE_FILES 와 같은 차례여야 한다)
-FILES="runner.mjs queue.mjs rev.mjs package.json PROMPT-exam.md PROMPT-summary.md PROMPT-explain.md PROMPT-past.md PROMPT-ink.md PROMPT-ink-text.md PROMPT-critique.md"
+FILES="runner.mjs queue.mjs rev.mjs package.json PROMPT-exam.md PROMPT-summary.md PROMPT-explain.md PROMPT-past.md PROMPT-ink.md PROMPT-ink-text.md PROMPT-critique.md PROMPT-tutor.md"
 
 # rev.mjs 와 똑같은 지문을 셸만으로 낸다 (나스 호스트에는 node 가 없다).
 # 이름 + NUL + 내용 + NUL 을 차례로 이어 붙여 sha256, 앞 10자.

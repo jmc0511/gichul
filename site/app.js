@@ -3372,6 +3372,8 @@
       // 서술형은 '맞음/틀림' 둘로 가를 수 없다. 무엇이 빠졌는지 짚어 주는 쪽이 쓸모 있다
       box.append(critiqueBox(q, i));
     }
+    // 해설을 읽고도 모르겠으면 되물을 수 있게 (문제 종류를 가리지 않는다)
+    if (!state.isExample) box.append(tutorBox(q, i));
     return box;
   }
 
@@ -3388,6 +3390,7 @@
     open: "앞선 첨삭이 끝나면 눌러 주세요."
   };
   const VERDICT_CLS = { "잘함": "good", "보통": "ok", "모자람": "bad" };
+  const tutorOpen = new Set();   // 지금 열어 둔 대화창 (다시 그려도 열린 채로)
   const critKey = (i) => `${curExamId || "x"}:${i}`;
   const loadCrit = () => load(CRIT_KEY, {});
   function saveCrit(i, val) {
@@ -3463,6 +3466,94 @@
       if (r.status === "done") return { verdict: r.verdict, ...(r.feedback || {}) };
     }
     return { error: "시간이 오래 걸려요. 잠시 뒤 다시 눌러 주세요." };
+  }
+
+  /* ---------- AI 튜터 ----------
+     해설까지 읽고도 모르겠을 때 되물을 데가 없었다. 문항 하나를 두고 짧게 주고받는다.
+     맥락을 그 문항으로 좁힌 덕에 출제(입력 4만 토큰)와 달리 몇 초면 답이 온다.
+     대화는 이 기기에만 남는다 (gichul.tutor). 서버는 질문을 처리하고 바로 비운다. */
+  const TUTOR_KEY = "gichul.tutor";
+  const TUTOR_MSG = {
+    empty: "무엇이 궁금한지 적어 주세요.",
+    too_long: "질문이 너무 길어요. 줄여서 다시 물어봐 주세요.",
+    no_exam: "이 문제를 찾지 못했어요.",
+    limit_ip: "오늘은 더 물어볼 수 없어요. 내일 다시 해 주세요.",
+    open: "앞 질문의 답이 오면 물어봐 주세요."
+  };
+  const tutorKey = (i) => `${curExamId || "x"}:${i}`;
+  const loadTutor = () => load(TUTOR_KEY, {});
+  function saveTutor(i, talk) {
+    const all = loadTutor();
+    if (talk?.length) all[tutorKey(i)] = talk.slice(-12); else delete all[tutorKey(i)];
+    const keys = Object.keys(all);
+    if (keys.length > 40) for (const k of keys.slice(0, keys.length - 40)) delete all[k];
+    store(TUTOR_KEY, all);
+  }
+
+  function tutorBox(q, i) {
+    const talk = loadTutor()[tutorKey(i)] || [];
+    const wrap = el("div", { class: "tutor" });
+    const open = tutorOpen.has(tutorKey(i));
+
+    if (!open && !talk.length) {
+      wrap.append(el("div", { class: "tutor-ask" },
+        el("button", { type: "button", class: "btn", text: "물어보기",
+          onclick: () => { tutorOpen.add(tutorKey(i)); renderAll(); } }),
+        el("span", { class: "tutor-tip", text: "이 문제에 대해 궁금한 걸 물어보세요" })));
+      return wrap;
+    }
+
+    const log = el("div", { class: "tutor-log" }, ...talk.flatMap((t) => [
+      el("p", { class: "tutor-me", text: t.q }),
+      el("div", { class: "tutor-ai" }, el("span", { text: t.a }))
+    ]));
+    const ta = el("textarea", { class: "tutor-in", rows: "2", placeholder: "예: 3번은 왜 안 되나요?", "aria-label": "튜터에게 물어보기" });
+    const msg = el("p", { class: "crit-msg", hidden: true });
+    const send = el("button", { type: "button", class: "btn primary", text: "물어보기" });
+
+    const go = async () => {
+      const ask = ta.value.trim();
+      if (!ask) { ta.focus(); return; }
+      if (!sb) { msg.textContent = "사이트 설정이 끝나지 않았어요."; msg.hidden = false; return; }
+      if (offline()) { msg.textContent = "인터넷이 없어서 물어볼 수 없어요."; msg.hidden = false; return; }
+      send.disabled = ta.disabled = true;
+      msg.textContent = "생각하는 중…"; msg.hidden = false;
+      try {
+        const r = await runTutor(curExamId, i, ask, talk);
+        if (r.error) { msg.textContent = r.error; send.disabled = ta.disabled = false; return; }
+        saveTutor(i, [...talk, { q: ask, a: r.answer }]);
+        renderAll();
+      } catch (e) {
+        msg.textContent = "답을 받지 못했어요. 잠시 뒤 다시 해 주세요.";
+        send.disabled = ta.disabled = false;
+      }
+    };
+    send.addEventListener("click", go);
+    ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go(); });
+
+    wrap.append(
+      talk.length ? log : null,
+      el("div", { class: "tutor-row" }, ta, send),
+      msg,
+      talk.length ? el("button", { type: "button", class: "link", text: "대화 지우기",
+        onclick: () => { saveTutor(i, null); tutorOpen.delete(tutorKey(i)); renderAll(); } }) : null);
+    return wrap;
+  }
+
+  /** 한 턴 보내고 답이 올 때까지 기다린다 (맥락이 작아 보통 몇 초) */
+  async function runTutor(exam, idx, ask, talk) {
+    const { data, error } = await sb.rpc("tutor_new", { exam, idx, ask, history: talk.slice(-6) });
+    if (error) throw error;
+    if (!data?.ok) return { error: TUTOR_MSG[data?.reason] || "보내지 못했어요." };
+    notifyWorker("tutor");
+    for (let n = 0; n < 60; n++) {
+      await new Promise((ok) => setTimeout(ok, n < 8 ? 800 : 2000));
+      const { data: r } = await sb.rpc("tutor_get", { t_id: data.id });
+      if (!r || r.status === "gone") return { error: "답이 사라졌어요." };
+      if (r.status === "error") return { error: r.error || "답하지 못했어요." };
+      if (r.status === "done") return { answer: r.answer };
+    }
+    return { error: "오래 걸려요. 잠시 뒤 다시 물어봐 주세요." };
   }
 
   function renderOmr() {
