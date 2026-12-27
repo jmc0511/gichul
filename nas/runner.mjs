@@ -506,10 +506,15 @@ async function handle(id) {
       const qs = [];
       let title = "", subject = "", failed = 0;
       const procs = [];
-      // 진행 표시는 '지금까지 모은 글자 수'로 — 토막마다 몇 개가 나올지는 미리 알 수 없다
+      /* 진행 표시. 토막마다 몇 개가 나올지 미리 알 수 없으니 숫자를 세어 보여 준다:
+         이미 합친 수 + 지금 쓰이고 있는 토막들에서 센 수.
+         합친 수만 보여 주면 첫 물결이 끝날 때까지 몇 분 동안 '0개'가 떠 있다 (실제로 그랬다). */
       let shown = 0;
+      const live = new Map();   // 토막 번호 → 그 토막이 지금까지 쓴 문항 수
       const tick = async () => {
-        const label = `외울 글자 ${qs.length}개 모음`;
+        let n = qs.length;
+        for (const v of live.values()) n += v;
+        const label = `외울 글자 ${n}개 뽑는 중`;
         if (Date.now() - shown < 800) return;
         shown = Date.now();
         broadcast("req-" + id, "update", { status: "working", progress: label, title }).catch(() => {});
@@ -525,10 +530,13 @@ async function handle(id) {
           for (let attempt = 1; attempt <= 2 && !cancelled; attempt++) {
             try {
               const out = await askClaude(buildContent(chunk, row.instructions, note),
-                () => tick(), (pr) => { procs[at + k] = pr; proc = { kill: (sig) => procs.forEach((x) => x?.kill(sig)) }; },
+                (text) => { live.set(at + k, (text.match(/"question"\s*:/g) || []).length); tick(); },
+                (pr) => { procs[at + k] = pr; proc = { kill: (sig) => procs.forEach((x) => x?.kill(sig)) }; },
                 RUN_TIMEOUT, useModel);
+              live.delete(at + k);
               return parseExam(out);
             } catch (e) {
+              live.delete(at + k);   // 실패한 시도의 숫자가 남아 셈이 부풀지 않게
               lastErr = e;
               if (!cancelled) log(`[${short(id)}] ${where} ${attempt}번째 시도 실패: ${e.message}`);
             }
