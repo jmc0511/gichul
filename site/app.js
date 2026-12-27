@@ -327,12 +327,13 @@
     state.timer = null; state.timerPick = false; state.elapsed = null; state.reportOpen = {}; state.rank = null;
     clearInterval(tickTimer);
   }
-  function persist() { store("gichul.exam", { exam: state.exam, isExample: state.isExample, answers: state.answers, examId: curExamId, timer: state.timer, deckRun: state.deckRun || null }); }
+  function persist() { store("gichul.exam", { exam: state.exam, isExample: state.isExample, answers: state.answers, examId: curExamId, timer: state.timer, deckRun: state.deckRun || null, deckBase: state.deckBase || null, deckDoneBase: state.deckDoneBase || 0 }); }
   function restore() {
     const d = load("gichul.exam", null);
     if (!d || !d.exam || !Array.isArray(d.exam.questions)) return false;
     state.exam = d.exam; state.isExample = !!d.isExample; state.answers = d.answers || {}; curExamId = d.examId || null;
     state.deckRun = d.deckRun || null; if (state.deckRun) curDeckId = state.deckRun;
+    state.deckBase = d.deckBase || {}; state.deckDoneBase = d.deckDoneBase || 0;
     state.timer = d.timer && d.timer.endAt ? d.timer : null;
     return true;
   }
@@ -2505,7 +2506,12 @@
      글자(answer)를 열쇠로 쓴다 — 번호를 쓰면 덱을 다시 만들었을 때 진도가 어긋난다. */
   const loadDecks = () => load("gichul.decks", {});
   const saveDecks = (d) => store("gichul.decks", d);
-  const todayKey = () => new Date().toISOString().slice(0, 10);
+  /* 오늘이 며칠인지. toISOString() 은 UTC 라 한국에서 쓰면 **오전 9시에 날이 바뀐다** —
+     자정에 바뀌어야 '오늘 몫'이 말이 된다. 그래서 이 기기의 날짜를 쓴다. */
+  const todayKey = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
   const DECK_PERS = [10, 20, 30, 50];
   const DECK_PER_DEFAULT = 20;
 
@@ -2552,21 +2558,27 @@
   }
 
   /* 채점 결과를 덱 진도에 옮긴다. 오답노트와 같은 주기를 쓴다 (0 → 1일 → 3일 → 졸업).
-     recordResults 대신 불린다 — 덱 문항이 오답노트로 새어 들어가지 않게. */
+     recordResults 대신 불린다 — 덱 문항이 오답노트로 새어 들어가지 않게.
+
+     **여러 번 불려도 같은 값이 나와야 한다.** 직접 쓰는 문제는 사람이 맞음/틀림을 누르므로
+     이 함수는 한 번 푸는 동안 열 번도 불린다. 단계를 그때마다 올리면 한 번 맞히고 졸업해 버린다
+     (실제로 그랬다: 한 번 맞혔는데 s5 가 됐다). 그래서 **풀기 시작할 때의 값**에서 매번 다시 센다. */
   function recordDeck() {
     const id = state.deckRun;
     const doc = exams.find((x) => x.id === id);
     if (!doc) return;
     const st = deckState(id);
+    const base = state.deckBase || {};
     let right = 0, wrong = 0, done = 0;
     state.exam.questions.forEach((q, i) => {
       // 직접 쓰는 문제는 맞음/틀림을 눌러야 판정된다 (손글씨를 기계가 우기지 않게)
       if (state.self[i] == null) return;
       const ch = q.answer;
       if (!ch) return;
-      const r = st.it[ch] || { s: 0, d: 0 };
+      const was = base[ch] || { s: 0, d: 0 };
+      const r = { s: 0, d: 0 };
       if (isRight(i)) {
-        r.s = (r.s || 0) + 1;
+        r.s = (was.s || 0) + 1;
         r.d = r.s >= GRADUATE ? 0 : Date.now() + REVIEW_GAP[r.s] * DAY;
         right++;
       } else {
@@ -2576,7 +2588,7 @@
       st.it[ch] = r;
       done++;
     });
-    st.done = (st.done || 0) + done;
+    st.done = (state.deckDoneBase || 0) + done;
     saveDeckState(id, st);
     const c = deckCounts(doc, st);
     if (done) setStatus(`${right}개 맞고 ${wrong}개 틀렸어요. 외운 글자 ${c.learned}/${c.total}자.`);
@@ -2662,6 +2674,10 @@
     const left = Math.max(0, st.per - (st.done || 0));
     const qs = deckPick(doc, st, left || st.per);
     if (!qs.length) { setStatus("오늘 쓸 글자가 없어요.", true); return; }
+    // 채점을 다시 눌러도 같은 결과가 나오게, 시작할 때의 진도를 떠 둔다 (recordDeck 설명 참고).
+    // 오늘 꺼낸 글자만 뜬다 — 덱 전체를 베끼면 1000자짜리를 새로고침마다 저장하게 된다.
+    state.deckBase = Object.fromEntries(qs.map((q) => [q.answer, { ...(st.it[q.answer] || { s: 0, d: 0 }) }]));
+    state.deckDoneBase = st.done || 0;
     state.exam = normalize({ ...doc, title: `${doc.title || "쓰기 연습"} · 오늘 ${qs.length}자`, questions: qs });
     // normalize 는 _i 를 '받은 배열 안의 번호'로 다시 매기고, 모양이 틀린 문항은 걸러 낸다.
     // 오늘 몫은 덱에서 골라 뽑은 것이라 그대로 두면 신고가 엉뚱한 글자를 가리킨다 —
@@ -3282,7 +3298,8 @@
         el("button", { type: "button", class: choiceClass(v), "aria-pressed": a === v ? "true" : "false", onclick: () => pick(i, v), text: v }))));
     } else {
       const ta = el("textarea", { class: "write" + (q.type === "short" ? " short" : "") + (q.limit ? " long" : ""), id: "ans" + i, "aria-label": (i + 1) + "번 답안",
-        placeholder: q.limit ? `${q.limit}자 안팎으로 쓰세요 · 수식은 $x^2$ 처럼` : "답을 쓰세요 · 수식은 $x^2$ 처럼" });
+        placeholder: q.write === "char" ? "아래 '손으로 쓰기'를 누르거나, 여기에 글자를 쓰세요"
+          : q.limit ? `${q.limit}자 안팎으로 쓰세요 · 수식은 $x^2$ 처럼` : "답을 쓰세요 · 수식은 $x^2$ 처럼" });
       // 논술은 분량이 채점 기준이라 글자 수를 보여 준다 (공백 뺀 수가 아니라 원고지처럼 공백 포함)
       const count = q.limit ? el("p", { class: "write-count", "aria-live": "polite" }) : null;
       const showCount = () => {
