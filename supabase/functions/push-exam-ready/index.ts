@@ -6,6 +6,9 @@
 // 2) 아침 복습 (body 에 { "review": true })
 //    부르는 쪽: NAS 처리기가 한국 시간 아침에 하루 한 번
 //    오답노트에 오늘 복습할 문제가 있는 사람에게 보낸다 (review_push_targets).
+// 3) 운영 경보 (body 에 { "ops": { "title": …, "body": … } })
+//    부르는 쪽: NAS 처리기의 사이트 감시 (ops_watch)
+//    관리자(admins)에게만 간다. 사이트가 안 열리거나 다시 열렸을 때.
 //
 // 설정값 (대시보드 > Edge Functions > Secrets):
 //   FCM_SERVICE_ACCOUNT  Firebase 서비스 계정 키 JSON 통째로
@@ -97,6 +100,57 @@ Deno.serve(async (req) => {
   }
 
   const payload = await req.json().catch(() => null);
+
+  // 운영 경보. 사용자 전체가 아니라 관리자 기기로만 간다.
+  // 2026-12 에 사이트가 아흐레 동안 내려가 있었는데 아무도 몰랐다 — 그래서 붙였다.
+  if (payload?.ops) {
+    const db = createClient(
+      Deno.env.get("SUPABASE_URL")!,
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+    );
+    const { data: admins, error: aErr } = await db.from("admins").select("user_id");
+    if (aErr) return new Response(`db: ${aErr.message}`, { status: 500 });
+    const ids = (admins ?? []).map((a) => a.user_id);
+    if (!ids.length) return new Response("skip: 관리자 없음");
+
+    const { data: devices, error: dErr } = await db
+      .from("push_devices").select("device").in("user_id", ids);
+    if (dErr) return new Response(`db: ${dErr.message}`, { status: 500 });
+    if (!devices?.length) return new Response("skip: 관리자 기기 없음");
+
+    // 보내는 쪽이 쓴 글을 그대로 믿지 않는다. 알림이 통째로 거부되지 않게 길이를 자른다.
+    const o = payload.ops as Record<string, unknown>;
+    const title = String(o.title ?? "기추리 점검").slice(0, 60);
+    const body = String(o.body ?? "").slice(0, 160);
+
+    const account = JSON.parse(Deno.env.get("FCM_SERVICE_ACCOUNT")!);
+    const token = await accessToken(account);
+    const send = `https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`;
+    const dead: string[] = [];
+    let sent = 0;
+    for (const d of devices) {
+      const res = await fetch(send, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: {
+            token: d.device,
+            notification: { title, body },
+            // kind 가 review 가 아니고 exam_id 가 비어 있으면 앱은 첫 화면을 연다
+            data: { kind: "ops", exam_id: "" },
+            android: { priority: "HIGH", notification: { sound: "default" } },
+            apns: { headers: { "apns-priority": "10" }, payload: { aps: { sound: "default", badge: 1 } } },
+          },
+        }),
+      });
+      if (res.status === 404) dead.push(d.device);
+      else if (res.ok) sent++;
+      else console.error("FCM(ops)", res.status, await res.text());
+    }
+    if (dead.length) await db.from("push_devices").delete().in("device", dead);
+    await db.from("ops_alert_log").insert({ title, body, sent, total: devices.length });
+    return new Response(`경보 ${sent}/${devices.length}`);
+  }
 
   // 설정이 제대로 됐는지 보는 자가진단 (알림은 보내지 않는다)
   if (payload?.selftest) {

@@ -359,3 +359,16 @@ async function main([cmd, id, arg]) {
 if (process.argv[1]?.endsWith("queue.mjs")) {
   main(process.argv.slice(2)).catch((e) => { console.error(e.message); process.exit(1); });
 }
+
+/* ---------- 사이트 감시 ---------- */
+// 2026-12-18 에 사이트가 404 로 떨어졌는데 아흐레 동안 아무도 몰랐다.
+// 상태를 처리기 메모리가 아니라 표에 두는 이유는 supabase-ops-watch.sql 에 적어 뒀다.
+
+export async function opsWatch() {
+  const [row] = await call("GET", "/ops_watch?id=eq.1&select=*");
+  return row || null;
+}
+
+export async function opsWatchSet(patch) {
+  await call("PATCH", "/ops_watch?id=eq.1", patch);
+}

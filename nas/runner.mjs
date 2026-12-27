@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 import { codeRev } from "./rev.mjs";
-import { pending, claim, finish, failReq, setProgress, stillWanted, resetStale, broadcast, downloadImage, uploadFigure, earlierQuestions, examQuestions, finishRegen, heartbeat, limits, cleanup, openReports, claimReports, examSource, replaceQuestion, closeReports, resetStaleReports, restoreExam, inkPending, inkClaim, inkFinish, inkFail, inkResetStale, purgeInk, critiquePending, critiqueClaim, critiqueFinish, critiqueFail, critiqueResetStale, purgeCritiques, examQuestion, tutorPending, tutorClaim, tutorFinish, tutorFail, tutorResetStale, purgeTutor, SUPABASE_URL, SUPABASE_SECRET } from "./queue.mjs";
+import { pending, claim, finish, failReq, setProgress, stillWanted, resetStale, broadcast, downloadImage, uploadFigure, earlierQuestions, examQuestions, finishRegen, heartbeat, limits, cleanup, openReports, claimReports, examSource, replaceQuestion, closeReports, resetStaleReports, restoreExam, inkPending, inkClaim, inkFinish, inkFail, inkResetStale, purgeInk, critiquePending, critiqueClaim, critiqueFinish, critiqueFail, critiqueResetStale, purgeCritiques, examQuestion, tutorPending, tutorClaim, tutorFinish, tutorFail, tutorResetStale, purgeTutor, SUPABASE_URL, SUPABASE_SECRET, opsWatch, opsWatchSet } from "./queue.mjs";
 
 const INTERVAL = (parseInt(process.env.POLL_SECONDS, 10) || 30) * 1000;
 // DB(limits.max_parallel)가 있으면 그 값을 쓴다. 환경 변수는 DB 를 못 읽을 때의 바닥값.
@@ -657,12 +657,80 @@ let wake = null, kicked = false, checking = false, lastStaleCheck = 0, lastBeat 
 function kick() { kicked = true; if (wake) wake(); }
 const BOOTED = new Date().toISOString();
 
+/* ---------- 사이트 감시 ---------- */
+// 2026-12-18 에 Netlify 가 사이트를 404 로 떨어뜨렸다. 처리기도 DB 도 멀쩡해서 어디서도
+// 티가 안 났고, 12-27 까지 아흐레 동안 요청이 한 건도 없었다. 그걸 막으려고 5분마다
+// 사이트를 직접 열어 보고, 연속으로 안 열리면 관리자 폰으로 알린다.
+//
+// 덮지 못하는 것: 처리기 자신이 죽으면 이 감시도 같이 죽는다. 그건 여기서 못 막는다.
+let lastWatch = 0;
+
+async function alertAdmin(title, body) {
+  const secret = (process.env.PUSH_SECRET || "").trim();
+  if (!secret) { log("경보 못 보냄: PUSH_SECRET 없음 —", title); return; }
+  const headers = { "Content-Type": "application/json", "x-push-secret": secret, apikey: SUPABASE_SECRET };
+  if (SUPABASE_SECRET.startsWith("eyJ")) headers.Authorization = "Bearer " + SUPABASE_SECRET;
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/push-exam-ready`, {
+    method: "POST", headers, body: JSON.stringify({ ops: { title, body } })
+  });
+  const said = (await res.text()).slice(0, 120);
+  // 경보가 조용히 사라지면 안 된다. 알림 함수가 ops 를 모르는 낡은 판이면
+  // 200 과 함께 "skip: no record" 가 돌아온다 — 그것도 로그에 남긴다.
+  log(`경보(${res.status} ${said}): ${title} / ${body}`);
+}
+
+async function watchSite() {
+  const now = Date.now();
+  if (now - lastWatch < 5 * 60 * 1000) return;
+  lastWatch = now;
+
+  const w = await opsWatch();
+  if (!w || !w.enabled) return;
+
+  let status = null, ok = false, note = "";
+  try {
+    // 사이트가 느린 것과 죽은 것은 다르다. 15초는 기다려 준다.
+    const ctl = AbortSignal.timeout(15000);
+    const res = await fetch(w.url, { signal: ctl, headers: { "User-Agent": "gichuri-watch" }, redirect: "follow" });
+    status = res.status;
+    const text = await res.text();
+    if (res.status !== 200) note = `응답 ${res.status}`;
+    else if (w.must_contain && !text.includes(w.must_contain)) note = "열리긴 하는데 기추리 페이지가 아님";
+    else ok = true;
+  } catch (e) {
+    note = `닿지 않음: ${String(e.message || e).slice(0, 80)}`;
+  }
+
+  const patch = { last_check: new Date().toISOString(), last_status: status, last_note: note };
+
+  if (ok) {
+    if (w.state === "down") {
+      const mins = w.since ? Math.round((now - new Date(w.since).getTime()) / 60000) : null;
+      await alertAdmin("기추리 사이트 복구됨",
+        mins != null ? `${mins >= 120 ? Math.round(mins / 60) + "시간" : mins + "분"} 만에 다시 열립니다.` : "다시 열립니다.");
+      Object.assign(patch, { state: "up", fails: 0, since: new Date().toISOString() });
+    } else if (w.fails) {
+      patch.fails = 0;
+    }
+  } else {
+    const fails = (w.fails || 0) + 1;
+    patch.fails = fails;
+    // 한 번 실패는 흔하다(배포 중, 순간적인 네트워크). 연속으로 실패해야 경보를 띄운다.
+    if (fails >= (w.fail_limit || 2) && w.state !== "down") {
+      await alertAdmin("기추리 사이트가 안 열립니다", `${note} — ${w.url}`);
+      Object.assign(patch, { state: "down", since: new Date().toISOString() });
+    }
+  }
+  await opsWatchSet(patch);
+}
+
 async function housekeeping() {
   const now = Date.now();
   if (now - lastBeat > 5 * 60 * 1000) {
     lastBeat = now;
     readLimits();   // 한도를 바꾸면 다음 신호 때 따라온다 (재시작 없이)
     heartbeat({ running: running.size, max: MAX_PARALLEL, since: BOOTED, model: MODEL || "기본", rev: REV }).catch((e) => log("상태 기록 실패:", e.message));
+     watchSite().catch((e) => log("사이트 감시 실패:", e.message));
   }
   // 시작 1분 뒤 한 번, 그다음은 하루에 한 번
   if (!lastCleanup) lastCleanup = now - 24 * 3600 * 1000 + 60 * 1000;

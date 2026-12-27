@@ -49,6 +49,23 @@
       el("span", { class: "d", text: `마지막 신호 ${ago(seen)}` + (info.since ? ` · ${ago(info.since).replace(" 전", "")}째 실행` : "") }));
   }
 
+  // 사이트 감시. 처리기가 5분마다 gichul.site 를 직접 열어 보고 결과를 ops_watch 에 적는다.
+  // 2026-12 에 사이트가 아흐레 동안 404 였는데 아무도 몰랐던 일 때문에 생겼다.
+  function siteCard(w) {
+    if (!w) return null;
+    const down = w.state === "down";
+    const state = !w.enabled ? el("span", { class: "state", text: "감시 꺼짐" })
+      : down ? el("span", { class: "state bad", text: "안 열림" })
+      : el("span", { class: "state ok", text: "열림" });
+    const detail = !w.last_check ? "아직 확인 전"
+      : down ? `${ago(w.since)}부터 · ${w.last_note || "응답 " + (w.last_status ?? "없음")}`
+      : `${ago(w.last_check)} 확인` + (w.fails ? ` · 연속 실패 ${w.fails}` : "");
+    return el("div", { class: "card" },
+      el("span", { class: "k", text: "사이트" }),
+      el("span", { class: "v", style: "font-size:18px" }, state),
+      el("span", { class: "d", text: detail }));
+  }
+
   function dayChart(days) {
     const max = Math.max(1, ...days.map((d) => d.total));
     const wrap = el("div", { style: "position:relative" });
@@ -203,7 +220,7 @@
     el("thead", null, el("tr", null, ...heads.map((h) => el("th", { text: h })))),
     el("tbody", null, ...rows)));
 
-  function render(s, reports, autos, coupons) {
+  function render(s, reports, autos, coupons, ops) {
     const t = s.today, u = s.usage;
     const storage = u.request_images.bytes + u.exam_figures.bytes;
     const days = s.days.map((d) => ({ ...d, day: String(d.day) }));
@@ -212,6 +229,7 @@
     $("main").replaceChildren(el("div", { style: "display:flex;flex-direction:column;gap:12px" },
       el("div", { class: "cards" },
         workerCard(s),
+        siteCard(ops && ops.watch),
         card("대기 · 출제 중", `${s.queue.pending} · ${s.queue.working}`, s.queue.oldest_pending ? `가장 오래 기다린 요청 ${ago(s.queue.oldest_pending)}` : "밀린 요청 없음"),
         card("최근 24시간 요청", String(t.total), `완료 ${t.done} · 실패 ${t.error} · 다시 출제 ${t.retries}`),
         card("평균 처리 시간", fmtSec(t.avg_run), `대기 ${fmtSec(t.avg_wait)} 뒤 시작`),
@@ -258,10 +276,11 @@
       message(/not_admin/.test(error.message) ? `${session.user.email} 계정은 관리자로 등록돼 있지 않아요.` : "불러오지 못했어요: " + error.message);
       return;
     }
-    const [rep, auto, cou] = await Promise.all([
-      sb.rpc("admin_reports"), sb.rpc("admin_auto_reports"), sb.rpc("admin_coupons")
+    const [rep, auto, cou, ops] = await Promise.all([
+      sb.rpc("admin_reports"), sb.rpc("admin_auto_reports"), sb.rpc("admin_coupons"), sb.rpc("admin_ops_watch")
     ]);
-    render(data, rep.error ? [] : rep.data, auto.error ? [] : auto.data, cou.error ? [] : cou.data);
+    render(data, rep.error ? [] : rep.data, auto.error ? [] : auto.data, cou.error ? [] : cou.data,
+      ops.error ? null : ops.data);
   }
 
   $("reload").addEventListener("click", load);
