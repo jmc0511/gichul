@@ -1,0 +1,16 @@
+# Vercel 에는 site/ 만 있으면 된다 (vercel.json 의 outputDirectory).
+# `*` 뒤에 `!site/` 로 되살리는 방식은 여기서 안 먹어서(아무것도 안 올라갔다),
+# 뺄 것을 직접 적는다. 특히 app/ 은 6.9GB 빌드 산출물이고,
+# eval/cases/ 에는 평가용으로 받아 둔 **남의 강의자료**가 들어 있다.
+app
+eval
+bench
+ad_export
+brand
+nas
+supabase
+*.sql
+*.md
+*.ps1
+gichul.html
+.DS_Store
