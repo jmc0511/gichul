@@ -162,7 +162,8 @@
     clearTimeout(syncTimer); syncTimer = null;
     if (!user) return;
     await sb.from("user_data").upsert({
-      user_id: user.id, reqs: myRequestIds(), exams: myExamIds(), wrongs: loadWrongs(), updated_at: new Date().toISOString()
+      user_id: user.id, reqs: myRequestIds(), exams: myExamIds(), wrongs: loadWrongs(),
+      decks: loadDecks(), updated_at: new Date().toISOString()
     }).then(() => {}, () => {});
   }
   const unionIds = (a, b) => [...new Set([...(a || []), ...(b || [])])];
@@ -171,17 +172,41 @@
     for (const w of [...(b || []), ...(a || [])]) { const p = m.get(w.key); if (!p || (w.count || 0) > (p.count || 0)) m.set(w.key, w); }
     return [...m.values()].sort((x, y) => (y.at || 0) - (x.at || 0));
   }
+  /* 덱 진도 합치기: 두 기기에서 따로 외웠으면 **더 많이 나아간 쪽**을 남긴다.
+     (단계가 높은 쪽 = 더 여러 번 맞힌 쪽. 되돌아가면 외운 걸 또 외우게 된다) */
+  function mergeDecks(a, b) {
+    const out = { ...(b || {}) };
+    for (const [id, mine] of Object.entries(a || {})) {
+      const theirs = out[id];
+      if (!theirs) { out[id] = mine; continue; }
+      const it = { ...(theirs.it || {}) };
+      for (const [ch, r] of Object.entries(mine.it || {})) {
+        const t = it[ch];
+        if (!t || (r.s || 0) > (t.s || 0)) it[ch] = r;
+      }
+      out[id] = {
+        per: mine.per || theirs.per || 10,
+        day: (mine.day || "") > (theirs.day || "") ? mine.day : theirs.day,
+        done: (mine.day || "") === (theirs.day || "") ? Math.max(mine.done || 0, theirs.done || 0)
+              : ((mine.day || "") > (theirs.day || "") ? mine.done : theirs.done) || 0,
+        it
+      };
+    }
+    return out;
+  }
+
   function applyRemote(r, merge) {
     applyingRemote = true;
     store("gichul.myreqs", (merge ? unionIds(myRequestIds(), r.reqs) : r.reqs || []).slice(0, 30));
     store("gichul.myexams", (merge ? unionIds(myExamIds(), r.exams) : r.exams || []).slice(0, 30));
     store("gichul.wrongs", merge ? mergeWrongs(loadWrongs(), r.wrongs) : r.wrongs || []);
+    store("gichul.decks", merge ? mergeDecks(loadDecks(), r.decks) : r.decks || {});
     applyingRemote = false;
   }
   async function pullSync() {
     if (!user) return;
     if (syncTimer) await pushSync(); // 아직 안 올린 변경부터 올림
-    const { data, error } = await sb.from("user_data").select("reqs, exams, wrongs").eq("user_id", user.id).maybeSingle();
+    const { data, error } = await sb.from("user_data").select("reqs, exams, wrongs, decks").eq("user_id", user.id).maybeSingle();
     if (error) return;
     const firstHere = load("gichul.synced_user", null) !== user.id;
     applyRemote(data || {}, firstHere);
@@ -302,11 +327,12 @@
     state.timer = null; state.timerPick = false; state.elapsed = null; state.reportOpen = {}; state.rank = null;
     clearInterval(tickTimer);
   }
-  function persist() { store("gichul.exam", { exam: state.exam, isExample: state.isExample, answers: state.answers, examId: curExamId, timer: state.timer }); }
+  function persist() { store("gichul.exam", { exam: state.exam, isExample: state.isExample, answers: state.answers, examId: curExamId, timer: state.timer, deckRun: state.deckRun || null }); }
   function restore() {
     const d = load("gichul.exam", null);
     if (!d || !d.exam || !Array.isArray(d.exam.questions)) return false;
     state.exam = d.exam; state.isExample = !!d.isExample; state.answers = d.answers || {}; curExamId = d.examId || null;
+    state.deckRun = d.deckRun || null; if (state.deckRun) curDeckId = state.deckRun;
     state.timer = d.timer && d.timer.endAt ? d.timer : null;
     return true;
   }
@@ -1024,12 +1050,13 @@
   /* 보내기 카드: 고른 조건 요약과 진행 단계 */
   const checkedVals = (name) => [...document.querySelectorAll(`input[name="${name}"]:checked`)];
   /* ---------- 무엇을 만들까 (시험지 · 요약 · 설명) ---------- */
-  const KIND_LABEL = { exam: "시험지", summary: "요약", explain: "설명", past: "족보 정리" };
+  const KIND_LABEL = { exam: "시험지", summary: "요약", explain: "설명", past: "족보 정리", deck: "쓰기 연습" };
   const KIND_HINT = {
     exam: "자료에서 나올 만한 문제를 뽑아요",
     summary: "시험 직전에 훑어볼 요점·용어·공식으로 정리해요",
     explain: "개념을 쉬운 말로 풀고 왜 그런지와 예시를 붙여요",
-    past: "올린 족보를 단원별로 모아 정답·해설과 반복 출제를 보여 줘요"
+    past: "올린 족보를 단원별로 모아 정답·해설과 반복 출제를 보여 줘요",
+    deck: "자료에 있는 한자·낱말을 전부 모아, 매일 몇 개씩 손으로 써서 외워요"
   };
   const LENGTH_LABEL = { short: "짧게", normal: "보통", long: "자세히" };
 
@@ -1042,10 +1069,12 @@
     if (!$("condTitle") || !$("lengthField")) return;
     const kind = curKind();
     const isExam = kind === "exam";
+    const isDeck = kind === "deck";
     $("condTitle").textContent = isExam ? "출제 조건" : KIND_LABEL[kind] + " 조건";
     $("kindHint").textContent = KIND_HINT[kind];
-    $("lengthField").hidden = isExam || kind === "past";
-    if ($("quizField")) $("quizField").hidden = isExam || kind === "past";
+    // 쓰기 연습은 '자료에 있는 것을 전부'라 분량·확인 문제를 고를 것이 없다
+    $("lengthField").hidden = isExam || kind === "past" || isDeck;
+    if ($("quizField")) $("quizField").hidden = isExam || kind === "past" || isDeck;
     $("countField").hidden = !isExam;
     $("typeField").hidden = !isExam;
     $("levelField").hidden = !isExam;
@@ -1057,7 +1086,9 @@
     $("go").textContent = isExam ? "출제 요청 보내기" : KIND_LABEL[kind] + " 요청 보내기";
     $("moreHint").textContent = isExam
       ? "과목명 · 문제 언어 · 외국어 영역 · 그림 · 추가 요청"
-      : "과목명 · 언어 · 추가 요청";
+      : isDeck ? "이름 · 추가 요청" : "과목명 · 언어 · 추가 요청";
+    // 쓰기 연습은 문제 글을 한국어로 고정한다 (뜻·읽기를 주고 글자를 쓰게 하는 한 줄이라 고를 것이 없다)
+    $("lang-ko")?.closest(".field")?.toggleAttribute("hidden", isDeck);
     applyLongUI(isExam);
   }
 
@@ -1290,6 +1321,21 @@
   function buildDocInstructions(kind) {
     const subject = $("subject").value.trim();
     const extra = $("extra").value.trim();
+    // 쓰기 연습(덱)은 '자료에 있는 것을 전부'가 전부라 고를 조건이 거의 없다.
+    // 나머지 규칙은 처리기의 PROMPT-deck.md 에 있다.
+    if (kind === "deck") {
+      return [
+        "당신은 학생의 공부자료에서 직접 써서 외워야 할 글자·낱말을 남김없이 뽑아 냅니다.",
+        "",
+        "[뽑기 조건]",
+        `- 이름: ${subject || "자료 내용에 맞게 정하세요"}`,
+        "- 자료에 나온 것을 **빠짐없이, 나온 차례대로** 뽑으세요. 골라내거나 요약하지 마세요.",
+        "- 문제 글과 해설은 한국어로 쓰고, 글자·읽기·예문은 원문 그대로 두세요.",
+        extra ? `- 추가 요청: ${extra}` : null,
+        "",
+        '[출력 형식] JSON 하나: {"title":"…","subject":"…","questions":[{"type":"short","write":"char","question":"「불」 · カ, ひ — 해당하는 한자를 쓰시오.","answer":"火","answer_alt":[],"explanation":"火 — 불 화. 음독 カ, 훈독 ひ","source":"한자목록.pdf p.3"}]}'
+      ].filter((x) => x != null).join("\n");
+    }
     // 족보를 같이 올렸으면 자료 뒤에 '[족보(지난 시험)]' 부분이 붙는다 (buildMaterial)
     const hasPast = activeFiles().some((f) => f.past);
     const lang = checkedVals("lang")[0]?.value || "ko";
@@ -1807,7 +1853,9 @@
      문항이 없는 결과. 시험지와 달리 채점·OMR·오답노트가 없고 읽기만 한다. */
   let curDoc = null;
 
-  const isDoc = (x) => x && x.kind && x.kind !== "exam";
+  // 덱(쓰기 연습)은 종류가 exam 이 아니지만 문항을 들고 있다 — 요약·설명과 같이 묶으면 안 된다
+  const isDeckDoc = (x) => !!x && x.kind === "deck";
+  const isDoc = (x) => x && x.kind && x.kind !== "exam" && x.kind !== "deck";
 
   function openDoc(id) {
     const d = exams.find((x) => x.id === id);
@@ -2078,8 +2126,10 @@
   function openExam(id) {
     const d = exams.find((x) => x.id === id);
     if (!d) { refresh(); return; }
+    // 쓰기 연습은 1000자를 한 번에 푸는 것이 아니라 매일 몇 개씩이다 — 덱 화면으로 보낸다
+    if (isDeckDoc(d)) { openDeck(id); return; }
     state.exam = normalize(d);
-    state.isExample = false; curExamId = id;
+    state.isExample = false; curExamId = id; state.deckRun = null;
     $("perPage").value = String(perPageFor(id));
     resetRun();
     persist(); renderAll(); renderLib();
@@ -2088,7 +2138,7 @@
   }
   // 예시 시험지 둘러보기 (자료를 올리기 전에 결과물을 먼저 보여 준다)
   function openExample(i, back) {
-    state.exam = EXAMPLES[i] || EXAMPLE; state.isExample = true; curExamId = null;
+    state.exam = EXAMPLES[i] || EXAMPLE; state.isExample = true; curExamId = null; state.deckRun = null;
     $("perPage").value = String(load("gichul.perPage", 0));
     resetRun();
     persist(); renderAll(); renderLib();
@@ -2208,14 +2258,15 @@
       const cur = x.id === curExamId;
       const doc = isDoc(x);
       const kindName = KIND_LABEL[x.kind] || "시험지";
-      const amount = doc ? `${docSections(x).length}항목` : `${(x.questions || []).length}문항`;
+      const deckCard = isDeckDoc(x);
+      const amount = doc ? `${docSections(x).length}항목` : `${(x.questions || []).length}${deckCard ? "자" : "문항"}`;
       return el("li", { class: "ex" + (cur ? " cur" : ""), style: `--c:${subjectColor(x.subject || x.title)}` },
         el("button", { type: "button", class: "ex-open", onclick: () => (doc ? openDoc(x.id) : openExam(x.id)), "aria-label": (x.title || kindName) + (doc ? " 열기" : " 풀기") },
           el("span", { class: "sub", text: [doc ? kindName : x.subject, shortDate(x.created_at)].filter(Boolean).join(" · ") || kindName }),
           el("span", { class: "ex-t", text: x.title || kindName }),
           el("span", { class: "meta" },
             el("span", { text: amount + (req ? "" : ` · 받은 ${kindName}`) }),
-            el("span", { class: "go-tag", text: cur ? "보는 중" : doc ? "읽기" : "풀기" }))),
+            el("span", { class: "go-tag", text: cur ? "보는 중" : doc ? "읽기" : deckCard ? "쓰기" : "풀기" }))),
         el("span", { class: "acts" },
           req?.reusable ? retryButton(req, doc ? `${kindName} 다시 만들기` : "새 문제로 다시", x.kind || "exam") : null,
           req ? confirmButton("삭제", "정말 삭제?", () => deleteExam(x)) : confirmButton("목록에서 빼기", "정말 뺄까요?", () => deleteExam(x))));
@@ -2397,6 +2448,8 @@
   function recordResults() {
     if (!state.exam || state.isExample || !state.graded) return;
     recordTries();
+    // 쓰기 연습은 진도를 따로 둔다 (오답노트 300문항을 덱 1000자가 밀어내지 않게)
+    if (state.deckRun) { recordDeck(); return; }
     const inNote = curExamId === NOTE_ID;
     let wrongs = loadWrongs();
     let added = 0, moved = 0, graduated = 0;
@@ -2438,6 +2491,190 @@
     if (added) setStatus(`틀린 문제 ${added}개를 오답노트에 넣었어요.`);
     else if (moved || graduated) setStatus([moved ? `${moved}개는 며칠 뒤 다시 복습` : "", graduated ? `${graduated}개는 오답노트 졸업!` : ""].filter(Boolean).join(" · "));
     renderLib();
+  }
+
+  /* ---------- 쓰기 연습(덱) ----------
+     덱은 '쓰기 문항 1000개짜리 시험지'다. 한 번에 다 풀 수 없으므로 매일 몇 개씩만 꺼낸다.
+
+     왜 오답노트에 넣지 않나: 오답노트는 300문항까지만 들고 있다. 덱 하나가 1000자라
+     넣는 순간 진짜 오답이 밀려 나간다. 그래서 진도를 따로 둔다 (supabase-deck.sql 설명 참고).
+
+     진도 모양: { "<덱 id>": { per: 10, day: "2026-12-28", done: 3,
+                              it: { "火": { s: 1, d: 1767... } } } }
+       s = 단계(0 틀림 → 1 → 2 → 3 졸업)   d = 다시 나올 시각(ms)
+     글자(answer)를 열쇠로 쓴다 — 번호를 쓰면 덱을 다시 만들었을 때 진도가 어긋난다. */
+  const loadDecks = () => load("gichul.decks", {});
+  const saveDecks = (d) => store("gichul.decks", d);
+  const todayKey = () => new Date().toISOString().slice(0, 10);
+  const DECK_PERS = [10, 20, 30, 50];
+  const DECK_PER_DEFAULT = 20;
+
+  function deckState(id) {
+    const all = loadDecks();
+    const st = all[id] || { per: DECK_PER_DEFAULT, day: "", done: 0, it: {} };
+    if (!st.it) st.it = {};
+    if (st.day !== todayKey()) { st.day = todayKey(); st.done = 0; }   // 날이 바뀌면 오늘 몫을 되돌린다
+    return st;
+  }
+  function saveDeckState(id, st) {
+    const all = loadDecks();
+    all[id] = st;
+    saveDecks(all);
+    scheduleSync();
+  }
+
+  /** 이 덱의 지금 상태: 전체 / 외운 것 / 오늘 꺼낼 수 있는 것 */
+  function deckCounts(doc, st) {
+    const qs = doc.questions || [];
+    const now = Date.now();
+    let learned = 0, ready = 0, fresh = 0;
+    for (const q of qs) {
+      const r = st.it[q.answer];
+      if (!r) { fresh++; continue; }
+      if ((r.s || 0) >= GRADUATE) { learned++; continue; }
+      if (!r.d || r.d <= now) ready++;
+    }
+    return { total: qs.length, learned, ready, fresh, pool: ready + fresh };
+  }
+
+  /** 오늘 쓸 글자 고르기 — 다시 쓸 날이 된 것 먼저, 남는 자리에 새 글자 */
+  function deckPick(doc, st, n) {
+    const now = Date.now();
+    const ready = [], fresh = [];
+    (doc.questions || []).forEach((q, i) => {
+      if (!q || !q.answer) return;
+      const r = st.it[q.answer];
+      const item = { ...q, _i: i };
+      if (!r) fresh.push(item);
+      else if ((r.s || 0) < GRADUATE && (!r.d || r.d <= now)) ready.push(item);
+    });
+    return [...ready, ...fresh].slice(0, Math.max(1, n));
+  }
+
+  /* 채점 결과를 덱 진도에 옮긴다. 오답노트와 같은 주기를 쓴다 (0 → 1일 → 3일 → 졸업).
+     recordResults 대신 불린다 — 덱 문항이 오답노트로 새어 들어가지 않게. */
+  function recordDeck() {
+    const id = state.deckRun;
+    const doc = exams.find((x) => x.id === id);
+    if (!doc) return;
+    const st = deckState(id);
+    let right = 0, wrong = 0, done = 0;
+    state.exam.questions.forEach((q, i) => {
+      // 직접 쓰는 문제는 맞음/틀림을 눌러야 판정된다 (손글씨를 기계가 우기지 않게)
+      if (state.self[i] == null) return;
+      const ch = q.answer;
+      if (!ch) return;
+      const r = st.it[ch] || { s: 0, d: 0 };
+      if (isRight(i)) {
+        r.s = (r.s || 0) + 1;
+        r.d = r.s >= GRADUATE ? 0 : Date.now() + REVIEW_GAP[r.s] * DAY;
+        right++;
+      } else {
+        r.s = 0; r.d = Date.now();   // 틀리면 오늘 안에 다시
+        wrong++;
+      }
+      st.it[ch] = r;
+      done++;
+    });
+    st.done = (st.done || 0) + done;
+    saveDeckState(id, st);
+    const c = deckCounts(doc, st);
+    if (done) setStatus(`${right}개 맞고 ${wrong}개 틀렸어요. 외운 글자 ${c.learned}/${c.total}자.`);
+    renderDeck();
+    renderLib();
+  }
+
+  /* 다 외우려면 며칠 걸리는지 어림. 하루 분량을 고를 때 이게 없으면 감이 안 온다 —
+     하루 10자로 1000자를 외우면 1년이 넘는다는 걸 고르기 전에 알아야 한다.
+     글자 하나를 졸업시키려면 맞히기 3번이 필요하고, 틀리면 처음으로 돌아간다.
+     1000자를 끝까지 돌려 본 값(정답률 8할): 하루 10자 491일 · 20자 251일 · 30자 169일 · 50자 116일.
+     글자당 쓰는 자리는 약 5번이었다. 하루 분량이 아주 많으면(50 이상) 복습 간격이 발목을 잡아
+     이 어림이 조금 짧게 나온다 — 그래서 '쯤'이라고만 말한다. */
+  const SLOTS_PER_CHAR = 5;
+  function deckEta(c, per) {
+    const leftChars = c.total - c.learned;
+    if (leftChars <= 0 || !per) return "";
+    const days = Math.ceil((leftChars * SLOTS_PER_CHAR) / per);
+    if (days <= 1) return "오늘 다 끝낼 수 있어요.";
+    if (days < 70) return `이 속도면 ${days}일쯤 걸려요.`;
+    const months = Math.round(days / 30);
+    return `이 속도면 ${months}달쯤 걸려요 — 급하면 하루 분량을 늘리세요.`;
+  }
+
+  let curDeckId = null;
+  function openDeck(id) {
+    const doc = exams.find((x) => x.id === id);
+    if (!doc) { refresh(); return; }
+    curDeckId = id;
+    const st = deckState(id);
+    const per = DECK_PERS.includes(st.per) ? st.per : DECK_PER_DEFAULT;
+    const pick = document.querySelector(`input[name="deckPer"][value="${per}"]`);
+    if (pick) pick.checked = true;
+    renderDeck();
+    go("deck");
+  }
+
+  function renderDeck() {
+    if (!curDeckId || !$("deckStats")) return;
+    const doc = exams.find((x) => x.id === curDeckId);
+    if (!doc) return;
+    const st = deckState(curDeckId);
+    const c = deckCounts(doc, st);
+    $("deckTitle").textContent = doc.title || "쓰기 연습";
+    $("deckSub").textContent = [doc.subject, `${c.total}자`].filter(Boolean).join(" · ");
+
+    const pct = c.total ? Math.round((c.learned / c.total) * 100) : 0;
+    $("deckStats").replaceChildren(
+      el("div", { class: "stat" + (c.pool ? " hot" : "") }, el("b", { text: String(Math.min(st.per, c.pool)) }), el("span", { text: "오늘 쓸 글자" })),
+      el("div", { class: "stat" }, el("b", { text: `${c.learned}` }), el("span", { text: `외운 글자 (${pct}%)` })),
+      el("div", { class: "stat" }, el("b", { text: String(c.fresh) }), el("span", { text: "아직 안 본 글자" })));
+
+    const left = Math.max(0, st.per - (st.done || 0));
+    const n = Math.min(c.pool, left || st.per);
+    const btn = $("deckStart");
+    btn.disabled = !c.pool;
+    btn.textContent = !c.pool ? "오늘 쓸 글자가 없어요"
+      : left ? `오늘 쓰기 시작 (${n}자)`
+      : `오늘 몫 끝! 더 쓰기 (${n}자)`;
+    $("deckNote").textContent = !c.pool
+      ? (c.learned === c.total ? "다 외웠어요. 고생했어요!" : "다시 쓸 날이 아직이에요. 내일 또 와 주세요.")
+      : `쓴 글자는 1일 뒤, 3일 뒤에 다시 나와요. 세 번 맞히면 졸업이에요. ${deckEta(c, st.per)} (오늘 ${st.done || 0}자 씀)`;
+
+    const grid = $("deckGrid");
+    if (grid) {
+      grid.replaceChildren(...(doc.questions || []).slice(0, 1200).map((q) => {
+        const r = st.it[q.answer];
+        const s = r ? (r.s || 0) : -1;
+        const cls = s >= GRADUATE ? "ch done" : s >= 0 ? "ch mid" : "ch";
+        return el("button", {
+          type: "button", class: cls, text: q.answer || "?",
+          title: q.explanation || q.question || "",
+          onclick: () => setStatus(q.explanation || q.question || q.answer)
+        });
+      }));
+    }
+  }
+
+  function startDeck() {
+    const doc = exams.find((x) => x.id === curDeckId);
+    if (!doc) return;
+    const st = deckState(curDeckId);
+    const left = Math.max(0, st.per - (st.done || 0));
+    const qs = deckPick(doc, st, left || st.per);
+    if (!qs.length) { setStatus("오늘 쓸 글자가 없어요.", true); return; }
+    state.exam = normalize({ ...doc, title: `${doc.title || "쓰기 연습"} · 오늘 ${qs.length}자`, questions: qs });
+    // normalize 는 _i 를 '받은 배열 안의 번호'로 다시 매기고, 모양이 틀린 문항은 걸러 낸다.
+    // 오늘 몫은 덱에서 골라 뽑은 것이라 그대로 두면 신고가 엉뚱한 글자를 가리킨다 —
+    // 글자로 짝을 지어 덱 안의 원래 번호로 되돌린다 (글자는 덱에서 겹치지 않는다).
+    const back = new Map(qs.map((q) => [q.answer, q._i]));
+    state.exam.questions.forEach((q) => { const i = back.get(q.answer); if (Number.isInteger(i)) q._i = i; });
+    state.isExample = false;
+    curExamId = curDeckId;
+    state.deckRun = curDeckId;
+    resetRun();
+    persist(); renderAll(); renderLib();
+    examBack = "deck";
+    go("exam");
   }
 
   const MOCK_SIZE = 10;
@@ -3105,7 +3342,7 @@
       tools.push(el("button", { type: "button", class: "link", text: state.open[i] ? "해설 접기" : "정답·해설 보기", onclick: () => { state.open[i] = !state.open[i]; renderSheet(); } }));
     }
     // 내가 만든 시험지면 이 문제만 새로 받기
-    const own = !state.timer && curExamId && curExamId !== NOTE_ID && Number.isInteger(q._i) ? ownRequest(curExamId) : null;
+    const own = !state.timer && !state.deckRun && curExamId && curExamId !== NOTE_ID && Number.isInteger(q._i) ? ownRequest(curExamId) : null;
     if (own?.reusable) {
       const busy = regenPending(curExamId);
       if (busy && busy.regen_idx === q._i) tools.push(el("span", { class: "q-busy", text: (busy.status === "working" && busy.progress ? busy.progress.replace(/문항 \d+\/\d+ /, "") : "새 문제 만드는 중") + "…" }));
@@ -3724,6 +3961,25 @@
     void submitCoupon($("couponCode")?.value.trim() || "");
   });
 
+  /* ---------- 쓰기 연습 화면 버튼 ---------- */
+  on("deckStart", "click", () => startDeck());
+  document.querySelectorAll('input[name="deckPer"]').forEach((r) => {
+    r.addEventListener("change", () => {
+      if (!curDeckId) return;
+      const st = deckState(curDeckId);
+      st.per = parseInt(r.value, 10) || 10;
+      saveDeckState(curDeckId, st);
+      renderDeck();
+    });
+  });
+  on("deckReset", "click", () => {
+    if (!curDeckId) return;
+    if (!confirm("이 쓰기 연습의 진도를 처음부터 다시 시작할까요? 외운 표시가 모두 지워져요.")) return;
+    saveDeckState(curDeckId, { per: deckState(curDeckId).per, day: todayKey(), done: 0, it: {} });
+    renderDeck(); renderLib();
+    setStatus("진도를 처음으로 되돌렸어요.");
+  });
+
   /* ---------- 요약 · 설명 화면 버튼 ---------- */
   on("docPrint", "click", () => window.print());
   on("docShare", "click", async () => {
@@ -3756,19 +4012,20 @@
 
   /* ---------- 화면 (출제하기 / 문제집 / 시험지 / 오답노트) ----------
      주소의 #make #book #exam #wrong 으로 화면을 바꿔서 뒤로 가기가 그대로 동작 */
-  const VIEWS = ["make", "book", "exam", "wrong", "doc"];
+  const VIEWS = ["make", "book", "exam", "wrong", "doc", "deck"];
   function show(name) {
     view = name;
     document.body.dataset.view = name;
     document.querySelectorAll(".view").forEach((v) => { v.hidden = v.dataset.view !== name; });
-    const tab = name === "exam" ? examBack : name === "doc" ? "book" : name;
+    const tab = name === "exam" ? (examBack === "deck" ? "book" : examBack) : (name === "doc" || name === "deck") ? "book" : name;
     document.querySelectorAll(".tab").forEach((t) => {
       if (t.dataset.tab === tab) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
     });
     if (name === "exam") {
       $("backBtn").href = "#" + examBack;
-      $("backBtn").textContent = examBack === "wrong" ? "← 오답노트" : examBack === "make" ? "← 출제하기" : "← 문제집";
+      $("backBtn").textContent = examBack === "wrong" ? "← 오답노트" : examBack === "make" ? "← 출제하기" : examBack === "deck" ? "← 쓰기 연습" : "← 문제집";
     } else setOmrOpen(false);
+    if (name === "deck") renderDeck();
     if (name === "book" && unseen) { unseen = 0; renderBadges(); renderFlow(); }
     if (name === "make" || name === "book") renderLib();
     if (name === "make") renderFiles(); // 다른 화면에서 남긴 지난 안내 대신 지금 자료 상태를 보여 줌

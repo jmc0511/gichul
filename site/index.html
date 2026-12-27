@@ -116,6 +116,7 @@
                 <label><input type="radio" name="kind" id="k-summary" value="summary"><span>요약</span></label>
                 <label><input type="radio" name="kind" id="k-explain" value="explain"><span>설명</span></label>
                   <label><input type="radio" name="kind" id="k-past" value="past"><span>족보 정리</span></label>
+                  <label><input type="radio" name="kind" id="k-deck" value="deck"><span>쓰기 연습</span></label>
               </div>
               <small class="hint" id="kindHint">자료에서 나올 만한 문제를 뽑아요</small>
             </div>
@@ -314,6 +315,35 @@
       <button class="btn" id="docShare" type="button">링크 복사</button>
       <button class="link save-txt" id="docSave" type="button">텍스트 파일로 저장</button>
     </div>
+  </section>
+
+  <!-- 쓰기 연습(덱): 내 자료의 글자를 매일 몇 개씩 손으로 써서 외운다 -->
+  <section class="view" id="view-deck" data-view="deck" aria-label="쓰기 연습" hidden>
+    <a class="back" id="deckBack" href="#book">← 문제집</a>
+    <div class="deck-head">
+      <h2 id="deckTitle">쓰기 연습</h2>
+      <p id="deckSub"></p>
+    </div>
+    <div class="deck-stats" id="deckStats"></div>
+    <div class="deck-go">
+      <button class="btn primary big" id="deckStart" type="button">오늘 쓰기 시작</button>
+      <p class="hint" id="deckNote"></p>
+    </div>
+    <div class="field deck-per">
+      <span class="lbl">하루에 몇 개 <small>무리 없는 만큼만</small></span>
+      <div class="seg" role="radiogroup" aria-label="하루에 몇 개">
+        <label><input type="radio" name="deckPer" value="10"><span class="num">10</span></label>
+        <label><input type="radio" name="deckPer" value="20" checked><span class="num">20</span></label>
+        <label><input type="radio" name="deckPer" value="30"><span class="num">30</span></label>
+        <label><input type="radio" name="deckPer" value="50"><span class="num">50</span></label>
+      </div>
+    </div>
+    <details class="deck-all">
+      <summary>글자 전부 보기</summary>
+      <div class="deck-grid" id="deckGrid"></div>
+      <p class="hint">진한 칸은 외운 글자예요. 누르면 뜻과 읽기를 보여 줘요.</p>
+      <button class="link danger" id="deckReset" type="button">진도 처음부터 다시</button>
+    </details>
   </section>
 
   <!-- 오답노트 -->

@@ -33,7 +33,8 @@ const RULES = {
   exam: readFileSync(new URL("./PROMPT-exam.md", import.meta.url), "utf8"),
   summary: readFileSync(new URL("./PROMPT-summary.md", import.meta.url), "utf8"),
   explain: readFileSync(new URL("./PROMPT-explain.md", import.meta.url), "utf8"),
-  past: readFileSync(new URL("./PROMPT-past.md", import.meta.url), "utf8")
+  past: readFileSync(new URL("./PROMPT-past.md", import.meta.url), "utf8"),
+  deck: readFileSync(new URL("./PROMPT-deck.md", import.meta.url), "utf8")
 };
 // 손글씨 수식 인식은 출제와 성격이 다르다 — 사람이 화면 앞에서 기다리므로 짧게 끊는다
 const INK_RULE = readFileSync(new URL("./PROMPT-ink.md", import.meta.url), "utf8");
@@ -54,7 +55,7 @@ const tutorRunning = new Set();
 const INK_TIMEOUT = 90 * 1000;
 const MAX_INK = 2;
 const inkRunning = new Set();
-const KIND_NAME = { exam: "시험지", summary: "요약", explain: "설명", past: "족보 정리" };
+const KIND_NAME = { exam: "시험지", summary: "요약", explain: "설명", past: "족보 정리", deck: "쓰기 연습" };
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const running = new Set();
 const short = (id) => id.slice(0, 8);
@@ -211,6 +212,77 @@ function imageInHalf(half, label) {
   return tag ? half.includes(`[${tag[1]}]`) : true;   // 못 알아보면 양쪽에 넣는다
 }
 
+/* ---------- 쓰기 연습(덱) 나누기 ----------
+   덱은 자료에 있는 글자를 **전부** 뽑는다. 1000자면 출력이 20만 자가 넘어 한 번에 못 낸다.
+   그래서 자료를 쪽 경계에서 여러 토막으로 갈라 토막마다 따로 뽑고, 글자로 겹침을 지워 합친다.
+   시험지 나누기(splitMaterial)와 달리 '문항 수'로 나누지 않는다 — 토막 안에 있는 것이 그 토막의 몫이다. */
+const DECK_CHUNK_CHARS = 6000;   // 한 토막이 맡을 자료 길이. 토막 하나가 150~200항목쯤 나온다
+const DECK_MAX_CHUNKS = 8;       // 더 늘리면 한 요청이 처리기를 너무 오래 차지한다
+const DECK_AT_ONCE = 2;          // 동시에 부르는 수. 시험지 나누기와 같게 둔다
+const DECK_MAX_ITEMS = 1200;     // 덱 하나의 상한
+
+/** 자료를 쪽 경계에서 여러 토막으로. 나눌 것이 없으면 [material] 하나 */
+function splitDeck(material) {
+  const m = String(material || "");
+  const pastAt = m.indexOf("===== 족보(지난 시험)");
+  const body = pastAt >= 0 ? m.slice(0, pastAt) : m;   // 족보는 외울 글자 목록이 아니다 — 덱에서는 뺀다
+  const want = Math.min(DECK_MAX_CHUNKS, Math.max(1, Math.ceil(body.length / DECK_CHUNK_CHARS)));
+  if (want < 2) return [body];
+
+  const PAGE_MARK = /\n\[(?:p\.\d+|슬라이드 \d+|사진|\d+번째 부분)\]\n/g;
+  const marks = [...body.matchAll(PAGE_MARK)].map((x) => x.index);
+  if (marks.length < want) return [body];   // 쪽 경계가 모자라면 자르지 않는다
+
+  // 자료를 want 등분하고, 각 경계에서 가장 가까운 쪽 머리말로 옮긴다
+  const nearest = (want_at) => marks.reduce((best, i) => (Math.abs(i - want_at) < Math.abs(best - want_at) ? i : best), marks[0]);
+  const cuts = [];
+  for (let k = 1; k < want; k++) {
+    const at = nearest((body.length * k) / want);
+    if (at > 0 && at !== cuts[cuts.length - 1]) cuts.push(at);
+  }
+  if (!cuts.length) return [body];
+
+  // 토막이 파일 가운데서 시작하면 어느 파일인지 모른다 — 바로 앞의 '===== …' 줄을 붙여 준다
+  const headBefore = (i) => {
+    const at = body.lastIndexOf("\n===== ", i);
+    const from = at >= 0 ? at + 1 : (body.startsWith("===== ") ? 0 : -1);
+    if (from < 0) return "";
+    const end = body.indexOf("\n", from);
+    return end > from ? body.slice(from, end + 1) : "";
+  };
+  const bounds = [0, ...cuts, body.length];
+  const out = [];
+  for (let k = 0; k + 1 < bounds.length; k++) {
+    const from = bounds[k], piece = body.slice(from, bounds[k + 1]);
+    if (piece.trim().length < 300) continue;   // 너무 짧은 토막은 버린다 (호출 값이 아깝다)
+    out.push((from > 0 && !piece.startsWith("=====") ? headBefore(from) : "") + piece);
+  }
+  return out.length ? out : [body];
+}
+
+/** 덱 항목으로 쓸 수 있는 것만 남긴다. 같은 글자는 한 번만 */
+function cleanDeck(items, seen) {
+  const out = [];
+  for (const q of items || []) {
+    const answer = String(q?.answer ?? "").trim();
+    const question = String(q?.question ?? "").trim();
+    // 쓸 글자가 없거나, 너무 길거나(설명이 섞여 들어온 것), 문제 글이 없으면 버린다
+    if (!answer || !question || answer.length > 24) continue;
+    if (question.includes(answer)) continue;   // 문제 글에 답이 적혀 있으면 문제가 아니다
+    if (seen.has(answer)) continue;
+    seen.add(answer);
+    const alt = (Array.isArray(q.answer_alt) ? q.answer_alt : [])
+      .map((x) => String(x ?? "").trim()).filter((x) => x && x !== answer && x.length <= 24).slice(0, 4);
+    out.push({
+      type: "short", write: "char", question, answer,
+      ...(alt.length ? { answer_alt: alt } : {}),
+      ...(q.explanation ? { explanation: String(q.explanation).slice(0, 300) } : {}),
+      ...(q.source ? { source: String(q.source).slice(0, 120) } : {})
+    });
+  }
+  return out;
+}
+
 /** 나눠 만들 수 있는 요청인지 */
 function canSplit(row, kind, regen, total) {
   if (kind !== "exam" || regen) return false;
@@ -322,6 +394,9 @@ async function handle(id) {
     // 요약·설명은 문항을 다시 만드는 기능이 없으므로 regen 은 언제나 시험지다.
     const kind = regen ? "exam" : (RULES[row.kind] ? row.kind : "exam");
     const isExam = kind === "exam";
+    // 쓰기 연습(덱)도 '문항'을 만든다. 요약·설명만 sections 를 만든다.
+    const isDeck = kind === "deck";
+    const makesQ = isExam || isDeck;
     kindLabel = KIND_NAME[kind];
     const total = isExam && !regen ? parseInt((row.instructions.match(/정확히\s*(\d+)\s*문항/) || [])[1], 10) || 0 : 0;
     await broadcast("req-" + id, "update", { status: "working", progress: "자료 읽는 중" });
@@ -371,11 +446,12 @@ async function handle(id) {
     let lastShown = 0, lastDb = 0, lastCount = -1, sentQ = 0;
     const onText = (text) => {
       // 시험지는 문항 수, 요약·설명은 항목(heading) 수를 센다
-      const n = (text.match(isExam ? /"question"\s*:/g : /"heading"\s*:/g) || []).length;
+      const n = (text.match(makesQ ? /"question"\s*:/g : /"heading"\s*:/g) || []).length;
       if (n <= lastCount) return;   // 실시간 알림이 뒤섞여 와도 숫자가 거꾸로 가지 않게
       lastCount = n;
       const now = Date.now();
-      const label = !isExam ? `${KIND_NAME[kind]} ${n}항목 작성 중`
+      const label = isDeck ? `외울 글자 ${n}개 뽑는 중`
+        : !isExam ? `${KIND_NAME[kind]} ${n}항목 작성 중`
         : total ? `문항 ${Math.min(n, total)}/${total} 작성 중` : `문항 ${n}개 작성 중`;
       if (now - lastShown > 800) {
         lastShown = now;
@@ -421,7 +497,60 @@ async function handle(id) {
     const halves = canSplit(row, kind, regen, total) ? splitMaterial(row.material) : null;
 
     let exam, lastErr;
-    if (halves) {
+    if (isDeck) {
+      /* 쓰기 연습(덱): 자료를 여러 토막으로 갈라 토막마다 "여기 있는 글자를 전부" 뽑고 합친다.
+         시험지와 달리 토막 하나가 실패해도 나머지로 덱을 만든다 — 900자라도 쓸모가 있다. */
+      const chunks = splitDeck(row.material);
+      log(`[${short(id)}] 쓰기 연습: 자료 ${row.material.length}자를 ${chunks.length}토막으로 (동시 ${DECK_AT_ONCE}개씩)`);
+      const seen = new Set();
+      const qs = [];
+      let title = "", subject = "", failed = 0;
+      const procs = [];
+      // 진행 표시는 '지금까지 모은 글자 수'로 — 토막마다 몇 개가 나올지는 미리 알 수 없다
+      let shown = 0;
+      const tick = async () => {
+        const label = `외울 글자 ${qs.length}개 모음`;
+        if (Date.now() - shown < 800) return;
+        shown = Date.now();
+        broadcast("req-" + id, "update", { status: "working", progress: label, title }).catch(() => {});
+        setProgress(id, label).then((ok) => { if (!ok) cancel(); }).catch(() => {});
+      };
+      for (let at = 0; at < chunks.length && !cancelled; at += DECK_AT_ONCE) {
+        const wave = chunks.slice(at, at + DECK_AT_ONCE);
+        const got = await Promise.all(wave.map((chunk, k) => (async () => {
+          const where = `${at + k + 1}번째 토막 (전체 ${chunks.length}토막 중)`;
+          const note = `\n\n[나눠 뽑기] 이 요청은 자료를 ${chunks.length}토막으로 나눠 따로 뽑습니다. 지금 보이는 것은 **${where}**뿐입니다.`
+            + ` 아래 자료 안에 있는 것만 뽑으세요. 보이지 않는 쪽의 글자는 만들어 내지 마세요.`
+            + ` 이 토막에서 최대 ${Math.ceil(DECK_MAX_ITEMS / chunks.length) + 50}항목까지 뽑습니다.`;
+          for (let attempt = 1; attempt <= 2 && !cancelled; attempt++) {
+            try {
+              const out = await askClaude(buildContent(chunk, row.instructions, note),
+                () => tick(), (pr) => { procs[at + k] = pr; proc = { kill: (sig) => procs.forEach((x) => x?.kill(sig)) }; },
+                RUN_TIMEOUT, useModel);
+              return parseExam(out);
+            } catch (e) {
+              lastErr = e;
+              if (!cancelled) log(`[${short(id)}] ${where} ${attempt}번째 시도 실패: ${e.message}`);
+            }
+          }
+          return null;
+        })()));
+        for (const r of got) {
+          if (!r) { failed++; continue; }
+          title = title || String(r.title || "");
+          subject = subject || String(r.subject || "");
+          for (const q of cleanDeck(r.questions, seen)) {
+            if (qs.length >= DECK_MAX_ITEMS) break;
+            qs.push(q);
+          }
+        }
+        await tick();
+        log(`[${short(id)}] 쓰기 연습: ${Math.min(at + DECK_AT_ONCE, chunks.length)}/${chunks.length}토막 · 지금까지 ${qs.length}자`);
+        if (qs.length >= DECK_MAX_ITEMS) { log(`[${short(id)}] 쓰기 연습: 상한 ${DECK_MAX_ITEMS}자에 닿아 그만 모음`); break; }
+      }
+      if (failed) log(`[${short(id)}] 쓰기 연습: 토막 ${failed}개가 실패해 ${qs.length}자로 마무리`);
+      if (qs.length) exam = { title, subject, questions: qs };
+    } else if (halves) {
       const nA = Math.ceil(total / 2), nB = total - nA;
       log(`[${short(id)}] 둘로 나눠 동시 출제 (앞 ${nA}문항 ${halves[0].length}자 / 뒤 ${nB}문항 ${halves[1].length}자)`);
       // 각 토막은 자기 몫만 만든다. 번호는 앞 토막이 0.., 뒤 토막이 nA.. 를 맡는다
@@ -461,7 +590,7 @@ async function handle(id) {
       for (let attempt = 1; attempt <= 2 && !exam && !cancelled; attempt++) {
         try {
           const out = await askClaude(content, onText, (p) => { proc = p; }, RUN_TIMEOUT, useModel);
-          exam = isExam ? parseExam(out) : parseDoc(out);
+          exam = makesQ ? parseExam(out) : parseDoc(out);
         }
         catch (e) { lastErr = e; if (!cancelled) log(`[${short(id)}] ${attempt}번째 시도 실패: ${e.message}`); }
       }
@@ -471,12 +600,20 @@ async function handle(id) {
 
     // 요약·설명도 그림을 붙인다 (그래프·회로도는 글로 풀어 쓰는 것보다 그림이 낫다).
     // 시험지와 달리 '정답이 그림에 적혀 있으면 가린다'는 사정이 없어서 영역을 다시 잡는 2차 호출은 하지 않는다.
-    if (!isExam) {
+    if (!makesQ) {
       const dfigs = await attachFigures(exam.sections, imgBufs);
       if (dfigs) log(`[${short(id)}] ${KIND_NAME[kind]}에 그림 ${dfigs}장 붙임`);
       const docId = await finish(id, exam, kind);
       await broadcast("req-" + id, "update", { status: "done", exam_id: docId });
       log(`[${short(id)}] 완료 (${KIND_NAME[kind]} ${exam.sections.length}항목, ${Math.round((Date.now() - started) / 1000)}초)`);
+      return;
+    }
+
+    if (isDeck) {
+      // 쓰기 연습에는 그림이 없다 (손으로 쓰는 것이 전부라 그림 영역을 다듬을 일이 없다)
+      const deckId = await finish(id, exam, kind);
+      await broadcast("req-" + id, "update", { status: "done", exam_id: deckId });
+      log(`[${short(id)}] 완료 (쓰기 연습 ${exam.questions.length}자, ${Math.round((Date.now() - started) / 1000)}초)`);
       return;
     }
 

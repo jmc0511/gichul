@@ -781,3 +781,34 @@ details.more summary em.set { color: var(--omr); font-weight: 600; }
 @media print {
   .passage-body { border-color: #000; }
 }
+
+/* ---------- 쓰기 연습(덱) ---------- */
+.deck-head { margin: 0 0 16px; }
+.deck-head h2 { margin: 0; font-size: 22px; }
+.deck-head p { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); }
+.deck-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px; }
+.deck-go { margin-bottom: 20px; }
+.deck-go .hint { margin: 8px 0 0; }
+.btn.big { font-size: 16px; padding: 14px 22px; width: 100%; }
+.deck-per { margin-bottom: 18px; }
+.deck-all { border-top: 1px solid var(--line); padding-top: 14px; }
+.deck-all > summary { cursor: pointer; font-size: 14px; color: var(--muted); padding: 4px 0; }
+.deck-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  gap: 6px; margin: 14px 0; max-height: 420px; overflow-y: auto;
+}
+/* 외운 정도를 칸 색으로 — 흐림(안 봄) → 중간(외우는 중) → 진함(졸업) */
+.deck-grid .ch {
+  font-family: var(--f-exam); font-size: 19px; line-height: 1;
+  aspect-ratio: 1; display: grid; place-items: center;
+  background: var(--paper); color: var(--muted);
+  border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+  padding: 0; overflow: hidden;
+}
+.deck-grid .ch.mid { color: var(--ink); border-color: var(--omr); }
+.deck-grid .ch.done { color: var(--paper); background: var(--omr); border-color: var(--omr); }
+.deck-grid .ch:hover { border-color: var(--omr); }
+@media (max-width: 520px) {
+  .deck-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .deck-grid { grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); }
+}

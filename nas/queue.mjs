@@ -242,12 +242,13 @@ export async function stillWanted(id) {
 
 export async function finish(id, exam, kind = "exam") {
   // 요약·설명은 문항이 없다. questions 는 not null 이라 빈 배열을 넣고 본문은 sections 에 담는다.
-  const body = kind === "exam"
+  // 쓰기 연습(덱)은 '쓰기 문항 묶음'이라 시험지와 같은 자리에 담는다.
+  const body = kind === "exam" || kind === "deck"
     ? { questions: exam.questions, sections: null }
     : { questions: [], sections: exam.sections };
   const [saved] = await call("POST", "/exams", {
     request_id: id, kind,
-    title: String(exam.title || (kind === "summary" ? "요약" : kind === "explain" ? "설명" : "예상 기출문제")),
+    title: String(exam.title || (kind === "summary" ? "요약" : kind === "explain" ? "설명" : kind === "deck" ? "쓰기 연습" : "예상 기출문제")),
     subject: String(exam.subject || ""),
     ...body
   });
