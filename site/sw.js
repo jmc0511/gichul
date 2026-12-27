@@ -79,15 +79,26 @@ self.addEventListener("fetch", (e) => {
   const home = req.mode === "navigate" && (url.pathname === "/" || url.pathname === "/index.html");
   const key = home ? "/" : url.pathname;
   e.respondWith((async () => {
+    const saved = async () =>
+      (await caches.match(key)) || (req.mode === "navigate" ? await caches.match("/") : null);
     try {
       const res = await fetch(req);
       if (res.ok && res.type === "basic") {
         const copy = res.clone();
         caches.open(SHELL_CACHE).then((c) => c.put(key, copy)).catch(() => {});
+        return res;
+      }
+      // 답은 왔는데 우리 페이지가 아닌 경우. 2026-12 에 Netlify 가 사이트를 404 로
+      // 떨어뜨렸을 때, fetch 는 성공했으므로 아래 catch 를 타지 않았고 404 가 그대로
+      // 화면까지 갔다. 저장해 둔 시험지가 캐시에 있는데도 아흐레 동안 못 썼다.
+      // 호스팅이 망가진 것과 인터넷이 끊긴 것은 쓰는 사람 입장에서 같다.
+      if (res.status >= 400) {
+        const hit = await saved();
+        if (hit) return hit;
       }
       return res;
     } catch (err) {
-      const hit = await caches.match(key) || (req.mode === "navigate" ? await caches.match("/") : null);
+      const hit = await saved();
       if (hit) return hit;
       throw err;
     }
