@@ -5,7 +5,8 @@
   if (!window.supabase || !cfg.SUPABASE_URL) { st.textContent = "지금은 확인할 수 없어요. 이메일로 요청해 주세요."; return; }
   const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
   const { data: { session } } = await sb.auth.getSession();
-  if (!session) { st.textContent = "로그인하지 않은 상태예요. 로그인하지 않았다면 서버에 저장된 계정이 없어요. 브라우저에 남은 기록은 사이트 데이터 지우기로 지울 수 있어요."; return; }
+  // 로그인하지 않은 사람(스토어 심사자 포함)에게도 길이 보여야 한다 — 위 이메일 안내가 그 길이다
+  if (!session) { st.textContent = "지금은 로그인하지 않았어요. 이 브라우저에서 바로 지우려면 먼저 기추리에 로그인한 뒤 이 페이지로 돌아오세요. 로그인한 적이 없다면 서버에 저장된 계정도 없습니다."; return; }
   const who = session.user.is_anonymous ? "게스트 계정" : (session.user.email || "내 계정");
   st.textContent = `지금 로그인한 계정: ${who}`;
   const btn = document.createElement("button");
